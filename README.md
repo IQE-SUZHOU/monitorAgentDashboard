@@ -1,97 +1,113 @@
 # monitorAgentDashboard
 
-Monitoring Agent 测试看板：把 Jenkins 自动测试结果 → AI 分析 → 人工审查 → 看板展示
-串成一条链路，供团队每日查看各测试分支的失败分布、批次进展与失败详情。
+**English** | [中文](README.zh-CN.md)
 
-当前为内部开发阶段，**未授予开源许可**（保留所有权利）。
+Monitoring Agent test dashboard: connects Jenkins automated test results → AI
+analysis → manual review → dashboard display, so the team can check daily the
+failure distribution, batch progress and failure details of each test branch.
 
-## 功能
+Currently at internal development stage. **No open-source license is granted**
+(all rights reserved).
 
-- **每日概览**：筛选栏（日期/分支/业务版本 + 快捷 chips）、可展开分支卡
-  （结论徽章 + Trigger 汇总表）、近 14 天失败热图（ASIC/OS 双维切换、今天蓝框、
-  色阶分级）、点格子打开当日该平台失败清单抽屉
-- **批次概览 / 测试矩阵 / 异常汇总**：下游 Job 进度、用例×平台矩阵
-  （含整格人工审查快捷操作）、失败与 Job 异常汇总
-- **失败详情**：执行信息、原始报错、日志摘录、AI 分析、人工审查（放行/确认/回退，
-  append-only，回退 = 追加空审查记录）
-- **用户与权限**：用户/用户组管理，`review`（人工审查）/ `manage_users` 权限
-- **中英切换**：cookie 记忆，UI 标签全量翻译（数据叙述保持中文源语言）
-- **全局搜索**：用例 / 分支 / commit / 构建号
+## Features
 
-生效结果口径：`effective_result = COALESCE(最新人工审查结果, 机器结果)`；
-失败计数为配置口径（每 suite×case×asic 最新执行），重跑不重复计数，人工放行不计入。
+- **Daily overview**: filter bar (date / branch / business version + quick
+  chips), expandable branch cards (conclusion badge + trigger summary table),
+  14-day failure heatmap (ASIC/OS dimension toggle, today outlined, color
+  scale), click a cell to open a drawer with that day's failed configs for the
+  platform
+- **Batch overview / test matrix / issue summary**: downstream job progress,
+  case × platform matrix (with whole-cell manual review shortcuts), failure
+  and job-anomaly summaries
+- **Failure detail**: execution info, raw error, log excerpt, AI analysis,
+  manual review (waive / confirm / revert, append-only; revert = append a null
+  review record)
+- **Users & permissions**: user/group management, `review` / `manage_users`
+  permissions
+- **zh/en switching**: cookie-based, all UI labels translated (data narratives
+  keep the Chinese source language)
+- **Global search**: cases / branches / commits / build numbers
 
-## 技术栈
+Effective result: `effective_result = COALESCE(latest manual review, machine
+result)`; failure counts are per-config (latest execution per suite × case ×
+asic), reruns are not double-counted, manual waivers are excluded.
 
-- 后端：Python 3.12 / FastAPI + Jinja2 服务端渲染（少量 JS 调 JSON 接口）
-- 数据库：PostgreSQL 16（本地 Docker），schema 依据文档库 `Database Design.md`
-- 访问层双后端：`STORAGE_BACKEND=direct`（SQLAlchemy 直连，默认）/ `api`（上游 StorageAPI）
+## Tech stack
 
-## 快速开始
+- Backend: Python 3.12 / FastAPI + Jinja2 server-side rendering (a little JS
+  calling JSON APIs)
+- Database: PostgreSQL 16 (local Docker), schema per the project's Database
+  Design document
+- Dual storage backends: `STORAGE_BACKEND=direct` (SQLAlchemy direct, default)
+  / `api` (upstream StorageAPI)
 
-依赖：Python 3.12+、Docker。
+## Quick start
+
+Requirements: Python 3.12+, Docker.
 
 ```bash
-# 1. 启动本地 PostgreSQL（首次自动建表，幂等）
+# 1. Start local PostgreSQL (auto-creates schema on first run, idempotent)
 ./deploy/start-db.sh
 
-# 2. Python 环境
+# 2. Python environment
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 
-# 3.（可选）灌演示数据与演示用户
-.venv/bin/python scripts/seed_full.py --force   # 完整 mock：Trigger/执行/分析/审查
-.venv/bin/python scripts/seed_users.py          # 演示用户
+# 3. (Optional) seed demo data and demo users
+.venv/bin/python scripts/seed_full.py --force   # full mock: triggers/executions/analyses/reviews
+.venv/bin/python scripts/seed_users.py          # demo users
 
-# 4. 启动服务
+# 4. Start the service
 .venv/bin/uvicorn src.app.main:app --host 127.0.0.1 --port 8767
 ```
 
-浏览器打开 <http://127.0.0.1:8767>。演示账号：
+Open <http://127.0.0.1:8767> in a browser. Demo accounts:
 
-| 账号 | 密码 | 权限 |
+| Username | Password | Permissions |
 | --- | --- | --- |
-| amd | admin123 | 管理员（review + manage_users） |
-| 张三 | test123 | 工程师（review） |
-| 李四 | test123 | 工程师（review） |
+| amd | admin123 | admin (review + manage_users) |
+| 张三 | test123 | engineer (review) |
+| 李四 | test123 | engineer (review) |
 
-停止数据库：`./deploy/stop-db.sh`；彻底清理（删数据卷）：`./deploy/stop-db.sh --purge`。
+Stop the database: `./deploy/stop-db.sh`; full cleanup (removes the data
+volume): `./deploy/stop-db.sh --purge`.
 
-## 配置（环境变量）
+## Configuration (environment variables)
 
-| 变量 | 默认 | 说明 |
+| Variable | Default | Description |
 | --- | --- | --- |
-| `STORAGE_BACKEND` | `direct` | `direct` = SQLAlchemy 直连；`api` = 上游 StorageAPI |
-| `DATABASE_URL` | `postgresql://monitoragent:monitoragent@127.0.0.1:5432/monitoragent` | 本地 Docker PG 开发默认值 |
-| `TRIGGER_JOB_NAMES` | 空 | Trigger job 名清单（逗号分隔）；`trigger_run_id` 字段可用时优先用它识别 |
+| `STORAGE_BACKEND` | `direct` | `direct` = SQLAlchemy direct; `api` = upstream StorageAPI |
+| `DATABASE_URL` | `postgresql://monitoragent:monitoragent@127.0.0.1:5432/monitoragent` | local Docker PG dev default |
+| `TRIGGER_JOB_NAMES` | empty | comma-separated trigger job names; preferred over this list when the `trigger_run_id` field is available |
 
-## 自检
+## Self-check
 
 ```bash
-.venv/bin/python scripts/check_storage.py   # 17 项：写入→视图生效结果→读取链路→清理
+.venv/bin/python scripts/check_storage.py   # 17 checks: write → view effective result → read path → cleanup
 ```
 
-## 目录结构
+## Project layout
 
 ```
-deploy/    数据库脚本（init-schema/init-extra/迁移）与启停脚本
-scripts/   演示数据灌入（seed_demo/seed_full/seed_users）与存储自检
+deploy/    database scripts (init-schema/init-extra/migration) and start/stop scripts
+scripts/   demo data seeding (seed_demo/seed_full/seed_users) and storage self-check
 src/
-  access/  访问层：StorageBackend 接口 + direct/api 两实现 + 配置
-  app/     FastAPI 应用：路由、聚合口径、读取载荷、认证、i18n
+  access/  storage layer: StorageBackend interface + direct/api implementations + config
+  app/     FastAPI app: routes, aggregation rules, read payloads, auth, i18n
   static/  CSS / JS
-  templates/ Jinja2 模板
-tests/     预留（当前自检由 scripts/check_storage.py 承担）
+  templates/ Jinja2 templates
+tests/     reserved (self-check currently lives in scripts/check_storage.py)
 ```
 
-文档库独立存放于仓库之外：`/home/amd/monitorAgentDashboardDocs/`。
+## Documentation
 
-## 文档
+Project documentation is maintained outside the repository (not distributed
+with it):
 
-文档库（`/home/amd/monitorAgentDashboardDocs/`，不随本仓库分发）：
-
-- `monitorAgentDashboard-项目实现架构.md`（含 D1–D14 决定与实施进度）
-- `Database Design.md` / `Database Design-中文版.md`（数据库设计以此为准）
+- `monitorAgentDashboard-项目实现架构.md` (implementation architecture,
+  decisions D1–D14, progress)
+- `Database Design.md` / `Database Design-中文版.md` (database design,
+  authoritative)
 - `MonitorAgent 业务需求-中文版.md` / `MonitorAgent Business Requirements.md`
 - `Database接口说明.md`
 - `MonitorAgent数据库评估-结论与决定.md`
