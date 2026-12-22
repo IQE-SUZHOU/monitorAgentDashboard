@@ -1,6 +1,6 @@
 -- =====================================================================
 -- monitorAgentDashboard 本地开发 schema
--- 依据：doc/Database Design.md（上游统一 schema，13 表/视图；数据库设计文档以此为准）
+-- 依据：/home/amd/monitorAgentDashboardDocs/Database Design.md（上游统一 schema，13 表/视图；数据库设计文档以此为准）
 --       + D11 字段（kernel_branch/kernel_osdb_build_id/kernel_commit_id，上游 2026-12-22 定名；+ trigger_run_id 我方扩展）
 -- 执行方：上游 / DBA 侧口径；本地由 docker-entrypoint-initdb.d 自动执行
 -- 方言：PostgreSQL 16（UUID 主键、TIMESTAMPTZ、JSONB）

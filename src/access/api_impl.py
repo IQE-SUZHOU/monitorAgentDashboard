@@ -2,7 +2,7 @@
 """上游 StorageAPI 实现（主，D12）。
 
 依赖上游 `src.storage` 包（StorageAPI / models / session_scope），
-用法见 doc/Database接口说明.md。
+用法见 /home/amd/monitorAgentDashboardDocs/Database接口说明.md。
 
 能力覆盖策略：
 - 上游 API 原生支持的（dashboard 维度过滤、取最新分析/审查、审查追加）

@@ -24,7 +24,7 @@ Monitoring Agent 测试看板：把 Jenkins 自动测试结果 → AI 分析 →
 ## 技术栈
 
 - 后端：Python 3.12 / FastAPI + Jinja2 服务端渲染（少量 JS 调 JSON 接口）
-- 数据库：PostgreSQL 16（本地 Docker），schema 依据 `doc/Database Design.md`
+- 数据库：PostgreSQL 16（本地 Docker），schema 依据文档库 `Database Design.md`
 - 访问层双后端：`STORAGE_BACKEND=direct`（SQLAlchemy 直连，默认）/ `api`（上游 StorageAPI）
 
 ## 快速开始
@@ -75,7 +75,6 @@ python3 -m venv .venv
 
 ```
 deploy/    数据库脚本（init-schema/init-extra/迁移）与启停脚本
-doc/       项目文档（架构实现、数据库设计、业务需求、接口说明、评估决定）
 scripts/   演示数据灌入（seed_demo/seed_full/seed_users）与存储自检
 src/
   access/  访问层：StorageBackend 接口 + direct/api 两实现 + 配置
@@ -85,10 +84,14 @@ src/
 tests/     预留（当前自检由 scripts/check_storage.py 承担）
 ```
 
+文档库独立存放于仓库之外：`/home/amd/monitorAgentDashboardDocs/`。
+
 ## 文档
 
-- [项目实现架构](doc/monitorAgentDashboard-项目实现架构.md)（含 D1–D14 决定与实施进度）
-- [数据库设计](doc/Database%20Design.md) / [中文版](doc/Database%20Design-中文版.md)
-- [业务需求](doc/MonitorAgent%20业务需求-中文版.md)
-- [Database 接口说明](doc/Database接口说明.md)
-- [数据库评估结论与决定](doc/MonitorAgent数据库评估-结论与决定.md)
+文档库（`/home/amd/monitorAgentDashboardDocs/`，不随本仓库分发）：
+
+- `monitorAgentDashboard-项目实现架构.md`（含 D1–D14 决定与实施进度）
+- `Database Design.md` / `Database Design-中文版.md`（数据库设计以此为准）
+- `MonitorAgent 业务需求-中文版.md` / `MonitorAgent Business Requirements.md`
+- `Database接口说明.md`
+- `MonitorAgent数据库评估-结论与决定.md`
