@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block content %}
+{% set t = p.trigger %}
+<div class="page-head">
+  <h1>{{ _("批次") }} #{{ t.build_number }} <span class="dim">{{ _("（自建 Pipeline 触发）") }}</span></h1>
+  <div class="head-meta">
+    {% if t.kernel_branch %}<span class="chip">{{ t.kernel_branch }}</span>{% endif %}
+    {% if t.kernel_osdb_build_id %}<span class="chip">{{ _("业务版本") }} {{ t.kernel_osdb_build_id }}</span>{% endif %}
+    {% if t.kernel_commit_id %}<span class="mono chip">{{ t.kernel_commit_id }}</span>{% endif %}
+    <span class="badge {{ 'b-ok' if t.result == 'SUCCESS' else 'b-bad' }}">{{ t.result or _("运行中") }}</span>
+    <span class="dim">{{ t.started_at }}</span>
+  </div>
+  <nav class="tabs">
+    <a class="tab active" href="/run/{{ build_id }}">{{ _("批次概览") }}</a>
+    <a class="tab" href="/run/{{ build_id }}/matrix">{{ _("测试矩阵") }}</a>
+    <a class="tab" href="/run/{{ build_id }}/issues">{{ _("异常汇总") }}</a>
+  </nav>
+</div>
+<div class="stat-cards">
+  <div class="card"><div class="num">{{ p.job_cards|length }}</div><div class="lbl">{{ _("下游 Job") }}</div></div>
+  <div class="card"><div class="num">{{ p.stats.fail }}</div><div class="lbl">{{ _("失败配置") }}</div></div>
+  <div class="card"><div class="num">{{ p.stats.exec_fail_total }}</div><div class="lbl">{{ _("失败执行（含重跑）") }}</div></div>
+  <div class="card {{ 'warn' if p.missing_reports }}"><div class="num">{{ p.missing_reports|length }}</div><div class="lbl">{{ _("报告缺失") }}</div></div>
+  <div class="card {{ 'warn' if p.job_anomalies }}"><div class="num">{{ p.job_anomalies|length }}</div><div class="lbl">{{ _("Job 异常") }}</div></div>
+</div>
+<h2>{{ _("下游 Job（Trigger fan-out）") }}</h2>
+<div class="job-grid">
+  {% for c in p.job_cards %}
+  <div class="job-card {{ 'jc-bad' if c.fail_count else '' }} {{ 'jc-warn' if c.missing_report }}">
+    <div class="jc-head">
+      <span class="mono">{{ c.job }} #{{ c.build_number }}</span>
+      <span class="badge {{ 'b-ok' if c.status == 'SUCCESS' else ('b-bad' if c.status in ('FAILURE','ABORTED') else 'b-mid') }}">{{ c.status }}</span>
+    </div>
+    <div class="jc-stats">{{ _("通过") }} {{ c.pass_count }} · {{ _("失败") }} {{ c.fail_count }} · {{ _("执行") }} {{ c.exec_count }}</div>
+    {% if c.missing_report %}<div class="jc-flag warn">⚠ {{ _("报告缺失（构建完成但无 junit 归档）") }}</div>{% endif %}
+    {% for a in p.job_anomalies %}{% if a.card.build_id == c.build_id %}
+    <div class="jc-flag bad">{{ _("Job 异常：") }}{{ a.summary }}</div>
+    {% endif %}{% endfor %}
+  </div>
+  {% endfor %}
+</div>
+{% endblock %}

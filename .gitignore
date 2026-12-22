@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+
+# 环境与密钥（本地配置不入库）
+.env
+.env.*
+
+# 日志与临时文件
+*.log
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+.DS_Store

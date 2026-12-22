@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block content %}
+{% set t = p.trigger %}
+<div class="page-head">
+  <h1>{{ _("异常汇总") }} <span class="dim">{{ _("批次") }} #{{ t.build_number }}</span></h1>
+  <nav class="tabs">
+    <a class="tab" href="/run/{{ build_id }}">{{ _("批次概览") }}</a>
+    <a class="tab" href="/run/{{ build_id }}/matrix">{{ _("测试矩阵") }}</a>
+    <a class="tab active" href="/run/{{ build_id }}/issues">{{ _("异常汇总") }}</a>
+  </nav>
+</div>
+
+<h2>{{ _("用例失败（配置口径，按生效结果）") }} · {{ failed|length }}</h2>
+{% for f in failed %}
+{% set c = f.cell %}
+<div class="issue-card">
+  <div class="ic-head">
+    <a href="/run/{{ build_id }}/case/{{ c.suite }}/{{ c.case }}/{{ c.asic }}"><b>{{ c.suite }}/{{ c.case }}</b></a>
+    <span class="chip">{{ c.asic }}</span>
+    <span class="badge b-bad">{{ _("失败执行数") }} {{ c.fail_count }}</span>
+  </div>
+  {% if f.analysis %}
+  <div class="ic-analysis">
+    <div><b>{{ _("Agent 分析：") }}</b>{{ f.analysis.summary }}</div>
+    {% if f.analysis.failure_stage %}<div class="dim">{{ _("阶段：") }}{{ f.analysis.failure_stage }}</div>{% endif %}
+    {% if f.analysis.next_action %}<div class="dim">{{ _("建议先查：") }}{{ f.analysis.next_action }}</div>{% endif %}
+  </div>
+  {% else %}<div class="dim">{{ _("尚无 Agent 分析") }}</div>{% endif %}
+</div>
+{% else %}<p class="empty">{{ _("无失败配置") }}</p>{% endfor %}
+
+<h2>{{ _("报告缺失") }} · {{ p.missing_reports|length }} <span class="dim">{{ _("（缺失 ≠ 零失败）") }}</span></h2>
+{% for c in p.missing_reports %}
+<div class="issue-card warn">
+  <span class="mono">{{ c.job }} #{{ c.build_number }}</span>
+  <span class="badge b-mid">{{ c.status }}</span>
+  <span class="dim">{{ _("构建完成但无 junit 归档") }}</span>
+</div>
+{% else %}<p class="empty">{{ _("无") }}</p>{% endfor %}
+
+<h2>{{ _("Job 异常（测试未开始）") }} · {{ p.job_anomalies|length }}</h2>
+{% for a in p.job_anomalies %}
+<div class="issue-card bad">
+  <span class="mono">{{ a.card.job }} #{{ a.card.build_number }}</span>
+  <div>{{ a.summary }}</div>
+  {% if a.next_action %}<div class="dim">{{ _("建议：") }}{{ a.next_action }}</div>{% endif %}
+</div>
+{% else %}<p class="empty">{{ _("无") }}</p>{% endfor %}
+{% endblock %}

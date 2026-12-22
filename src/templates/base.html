@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="{{ lang }}">
+<head>
+<meta charset="utf-8">
+<title>{% block title %}monitorAgentDashboard{% endblock %}</title>
+<link rel="stylesheet" href="/static/css/base.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><a href="/">MonitorAgent Dashboard</a></div>
+  <div class="search-box">
+    <input id="global-search" placeholder="{{ _("搜索用例 / 分支 / commit / 构建号…") }}" autocomplete="off">
+    <div id="search-results" class="search-results hidden"></div>
+  </div>
+  <div class="user-chip">
+    {% if me %}{{ me.name }}（{{ me.group }}）
+    {% if 'manage_users' in me.perms %}<a href="/admin/users">{{ _("用户管理") }}</a>{% endif %}
+    <button id="lang-toggle" class="lang-btn" title="切换界面语言 / Switch UI language">{% if lang == 'en' %}中文{% else %}EN{% endif %}</button>
+    <button id="logout-btn">{{ _("退出") }}</button>
+    {% else %}<a href="/login">{{ _("登录") }}</a>{% endif %}
+  </div>
+</header>
+<main>{% block content %}{% endblock %}</main>
+<script>window.__LANG__ = "{{ lang }}";</script>
+<script src="/static/js/app.js"></script>
+</body>
+</html>

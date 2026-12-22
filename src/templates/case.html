@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% block content %}
+{% set e = latest %}
+{% set a = det.analysis %}
+{% set r = det.review %}
+<div class="page-head">
+  <a href="/run/{{ build_id }}/matrix">{{ _("← 返回矩阵") }}</a>
+  <h1>{{ suite }}/{{ case }} <span class="chip">{{ asic }}</span></h1>
+</div>
+
+<div class="detail-grid">
+  <section class="panel">
+    <h2>{{ _("执行信息") }}</h2>
+    <table class="kv">
+      <tr><td>{{ _("机器结果") }}</td><td><b>{{ e.case_status }}</b></td></tr>
+      <tr><td>{{ _("生效结果") }}</td><td><b>{{ e.effective_result if e.effective_result is defined else '?' }}</b>
+        {% if r and r.reviewed_result %}<span class="dim">{{ _("（人工审查后）") }}</span>{% endif %}</tr>
+      <tr><td>{{ _("耗时") }}</td><td>{{ e.duration_seconds }} s</td></tr>
+      <tr><td>{{ _("开始") }}</td><td>{{ e.execution_started_at }}</td></tr>
+      <tr><td>{{ _("构建") }}</td><td class="mono">build_id {{ e.build_id if e.build_id is defined else '?' }}</td></tr>
+    </table>
+    {% if e.error_details %}
+    <h3>{{ _("原始报错") }}</h3>
+    <pre class="raw-error">{{ e.error_details }}</pre>
+    {% endif %}
+    <button id="log-btn" data-case="{{ e.case_execution_id }}">{{ _("查看日志摘录") }}</button>
+    <pre id="log-view" class="log-view hidden"></pre>
+  </section>
+
+  <section class="panel">
+    <h2>{{ _("Agent 分析") }}</h2>
+    {% if a %}
+    <table class="kv">
+      <tr><td>{{ _("状态") }}</td><td>{{ a.analysis_status }}（v{{ a.analysis_version }}）</td></tr>
+      {% if a.failure_stage %}<tr><td>{{ _("失败阶段") }}</td><td>{{ a.failure_stage }}</td></tr>{% endif %}
+      <tr><td>{{ _("摘要") }}</td><td>{{ a.summary }}</td></tr>
+      {% if a.reasoning_basis %}<tr><td>{{ _("判断依据") }}</td><td>{{ a.reasoning_basis }}</td></tr>{% endif %}
+      {% if a.next_action %}<tr><td>{{ _("建议先查") }}</td><td>{{ a.next_action }}</td></tr>{% endif %}
+      {% if a.missing_evidence %}<tr><td>{{ _("尚缺证据") }}</td><td class="warn-text">{{ a.missing_evidence }}</td></tr>{% endif %}
+    </table>
+    {% else %}<p class="empty">{{ _("尚无分析（本执行或该用例最新完成分析不存在）") }}</p>{% endif %}
+  </section>
+
+  <section class="panel">
+    <h2>{{ _("人工审查") }}</h2>
+    {% if r %}
+    <div class="review-current">
+      {{ _("最新：") }}{% if r.reviewed_result %}<b>{{ r.reviewed_result }}</b>{% else %}<b>{{ _("回退（机器结果生效）") }}</b>{% endif %}
+      · {{ r.reviewer_id }} · {{ r.reviewed_at }}
+      {% if r.review_comment %}<div class="dim">{{ r.review_comment }}</div>{% endif %}
+    </div>
+    {% else %}<p class="empty">{{ _("尚无审查") }}</p>{% endif %}
+    {% if me and 'review' in me.perms %}
+    <form id="review-form" class="review-form">
+      <input type="hidden" id="rv-case" value="{{ e.case_execution_id }}">
+      <label><input type="radio" name="result" value="PASS"> {{ _("确认误报（PASS）") }}</label>
+      <label><input type="radio" name="result" value="FAIL"> {{ _("确认失败（FAIL）") }}</label>
+      <label><input type="radio" name="result" value="null" checked> {{ _("回退到机器结果") }}</label>
+      <input id="rv-note" placeholder="{{ _("备注（为什么这么改）") }}">
+      <button type="submit">{{ _("提交审查") }}</button>
+      <span id="rv-msg" class="dim"></span>
+    </form>
+    {% else %}<p class="dim">{{ _("需要 review 权限") }}</p>{% endif %}
+  </section>
+
+  <section class="panel">
+    <h2>{{ _("本格执行历史") }}（{{ history|length }}）</h2>
+    {# 视图（上游口径）无 execution_started_at，历史表不展示开始时间 #}
+    <table class="hist">
+      <tr><th>#</th><th>{{ _("机器结果") }}</th><th>{{ _("生效结果") }}</th><th>{{ _("耗时") }}</th></tr>
+      {% for h in history %}
+      <tr class="{{ 'hist-fail' if h.effective_result in ('FAILED','FAIL','REGRESSION') else '' }}">
+        <td>{{ loop.index }}</td><td>{{ h.case_status }}</td><td>{{ h.effective_result }}</td>
+        <td>{{ h.duration_seconds }}</td>
+      </tr>
+      {% endfor %}
+    </table>
+  </section>
+</div>
+{% endblock %}

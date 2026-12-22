@@ -1,0 +1,533 @@
+# -*- coding: utf-8 -*-
+"""FastAPI 应用入口（D13）：Jinja2 页面渲染 + 少量 JSON 交互接口。
+
+页面主体服务端渲染（每页按范围查询取数）；审查提交/搜索/日志等动态动作走 JSON。
+访问层经 src.access.get_backend() 接缝（D12），业务代码不感知底层实现。
+"""
+from pathlib import Path
+from datetime import datetime, timedelta, timezone
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from pydantic import BaseModel
+
+from ..access import get_backend
+from . import aggregation as agg
+from . import auth
+from . import i18n
+from . import reads
+
+BASE = Path(__file__).resolve().parents[2]
+templates = Jinja2Templates(directory=str(BASE / "src" / "templates"))
+
+app = FastAPI(title="monitorAgentDashboard")
+app.mount("/static", StaticFiles(directory=str(BASE / "src" / "static")), name="static")
+
+backend = None  # 启动时经 startup 初始化
+
+
+@app.on_event("startup")
+def _startup():
+    global backend
+    backend = get_backend()
+    auth.seed_demo_users()
+
+
+def _me(request: Request):
+    return auth.user_by_token(request.cookies.get(auth.COOKIE))
+
+
+def _need_login(request: Request):
+    me = _me(request)
+    if me is None:
+        return None, RedirectResponse("/login")
+    return me, None
+
+
+def _tr(request):
+    """当前请求的翻译函数（注入模板为 _）。"""
+    lang = i18n.lang_of(request)
+    return lambda s: i18n.t(lang, s)
+
+
+def _tpl(request, name, ctx):
+    """模板渲染 + i18n 注入（_ / lang）。"""
+    ctx = dict(ctx)
+    ctx["_"] = _tr(request)
+    ctx["lang"] = i18n.lang_of(request)
+    return templates.TemplateResponse(request, name, ctx)
+
+
+def _sid_cookie(token, max_age):
+    return {"key": auth.COOKIE, "value": token, "path": "/",
+            "httponly": True, "samesite": "lax", "max_age": max_age}
+
+
+# ---- 登录态 ----
+
+@app.get("/login")
+def login_page(request: Request):
+    return _tpl(request, "login.html", {"me": None})
+
+
+class LoginBody(BaseModel):
+    username: str
+    password: str
+
+
+@app.post("/api/login")
+def api_login(body: LoginBody):
+    u = auth.login(body.username.strip(), body.password)
+    if not u:
+        return JSONResponse({"error": "用户名或密码错误"}, status_code=401)
+    me = {k: u[k] for k in ("id", "name", "group", "perms")}
+    resp = JSONResponse({"ok": True, "me": me})
+    resp.set_cookie(**_sid_cookie(u["token"], auth.SESSION_DAYS * 86400))
+    return resp
+
+
+@app.post("/api/logout")
+def api_logout(request: Request):
+    auth.logout(request.cookies.get(auth.COOKIE))
+    resp = JSONResponse({"ok": True})
+    resp.set_cookie(**_sid_cookie("", 0))
+    return resp
+
+
+class LangBody(BaseModel):
+    lang: str
+
+
+@app.post("/api/lang")
+def api_set_lang(request: Request, body: LangBody):
+    """切换界面语言（cookie ma_lang）；zh/en。"""
+    lang = body.lang if body.lang in i18n.SUPPORTED else "zh"
+    resp = JSONResponse({"ok": True, "lang": lang})
+    resp.set_cookie(key=i18n.LANG_COOKIE, value=lang, path="/",
+                    max_age=180 * 86400)
+    return resp
+
+
+@app.get("/healthz")
+def healthz():
+    return {"ok": True, "backend": type(backend).__name__ if backend else None}
+
+
+# ---- 页面：每日概览 ----
+
+@app.get("/")
+def overview(request: Request, day: str = "", branch: str = "all",
+             biz: str = "all", quick: str = "all"):
+    """每日概览（对齐预览版：筛选栏 + 可展开分支卡 + 双维热图 + 热图抽屉）。
+
+    筛选走查询参数（SSR 重渲染）：day/branch/biz/quick。
+    """
+    me, redir = _need_login(request)
+    if redir:
+        return redir
+    today = datetime.now(timezone.utc).date()
+    try:
+        sel_day = datetime.fromisoformat(day).date() if day else today
+    except ValueError:
+        sel_day = today
+    if quick not in ("all", "fail", "running"):
+        quick = "all"
+    data = reads.overview_page_payload(backend, days=14)
+    day_options = [{"iso": (today - timedelta(days=i)).isoformat(),
+                    "is_today": i == 0} for i in range(6, -1, -1)]
+    # 业务版本选项：所选日全部 Trigger 的版本（对齐预览版 bizSet 口径）
+    biz_set = {t["biz"] for (d, bp) in data["days"] if d == sel_day
+               for b in bp["branches"].values() for t in b["triggers"]
+               if t["biz"] is not None}
+    biz_options = sorted(biz_set)
+    if biz != "all" and biz not in [str(v) for v in biz_options]:
+        biz = "all"
+    cards = []
+    for bname in sorted(data["series"].keys()):
+        if branch != "all" and branch != bname:
+            continue
+        day_bp = next((bp for (d, bp) in data["days"]
+                       if d == sel_day and bname in bp["branches"]), None)
+        trigs = day_bp["branches"][bname]["triggers"] if day_bp else []
+        if biz != "all":
+            trigs = [t for t in trigs if str(t["biz"]) == biz]
+        shown = trigs
+        if quick == "fail":
+            shown = [t for t in trigs if t["failed"] or t["abnormal"] or t["blocking"]]
+        elif quick == "running":
+            shown = [t for t in trigs if t["running"]]
+        if not trigs:
+            conc = "none"
+        elif any(t["failed"] or t["abnormal"] or t["blocking"] for t in trigs):
+            conc = "fail"
+        elif any(t["running"] for t in trigs):
+            conc = "running"
+        else:
+            conc = "ok"
+        cards.append({
+            "name": bname, "desc": reads.BRANCH_DESC.get(bname, ""),
+            "trigs": trigs, "shown": shown, "conc": conc,
+            "failed": sum(t["failed"] for t in trigs),
+            "waived": sum(t["waived"] for t in trigs),
+            "heat_asic": data["series"][bname]["asic"],
+            "heat_os": data["series"][bname]["os"],
+        })
+    if cards and branch == "all":
+        cards[0]["expanded"] = True  # 默认展开第一个分支（对齐预览版）
+    heat_cols = [{"iso": d.isoformat(), "label": d.strftime("%m-%d"),
+                  "is_today": d == today} for (d, _bp) in data["days"]]
+    return _tpl(request, "index.html",
+                {"me": me, "cards": cards, "day_options": day_options,
+                 "biz_options": biz_options, "heat_cols": heat_cols,
+                 "all_branches": sorted(data["series"].keys()),
+                 "asics": data["asics"], "oses": data["oses"],
+                 "state": {"day": sel_day.isoformat(), "branch": branch,
+                           "biz": biz, "quick": quick},
+                 "today": today.isoformat()})
+
+
+@app.get("/api/heat-fails")
+def api_heat_fails(request: Request, branch: str, dim: str = "ASIC",
+                   row: str = "", day: str = ""):
+    """热图抽屉数据：某分支某日某平台的失败清单（配置口径，生效结果）。"""
+    me = _me(request)
+    if me is None:
+        return JSONResponse({"error": "未登录"}, status_code=401)
+    try:
+        d = datetime.fromisoformat(day).date() if day else \
+            datetime.now(timezone.utc).date()
+    except ValueError:
+        return JSONResponse({"error": "day 非法"}, status_code=400)
+    if dim not in ("ASIC", "OS"):
+        return JSONResponse({"error": "dim 须为 ASIC 或 OS"}, status_code=400)
+    items = reads.heat_fails(backend, branch, dim, row, d)
+    return {"branch": branch, "dim": dim, "row": row,
+            "date": d.isoformat(), "fails": items}
+
+
+# ---- 页面：批次概览 ----
+
+@app.get("/run/{build_id}")
+def batch_page(request: Request, build_id: int):
+    me, redir = _need_login(request)
+    if redir:
+        return redir
+    p = reads.batch_payload(backend, build_id)
+    if not p:
+        return JSONResponse({"error": "run not found"}, status_code=404)
+    return _tpl(request, "batch.html", {"me": me, "p": p})
+
+
+# ---- 页面：测试矩阵 ----
+
+@app.get("/run/{build_id}/matrix")
+def matrix_page(request: Request, build_id: int):
+    me, redir = _need_login(request)
+    if redir:
+        return redir
+    p = reads.batch_payload(backend, build_id)
+    if not p:
+        return JSONResponse({"error": "run not found"}, status_code=404)
+    # 组装 suites → cases → asic 列结构
+    suites = {}
+    asics_all = set()
+    for c in p["cells"].values():
+        s = c["suite"] or "?"
+        suites.setdefault(s, {})
+        suites[s].setdefault((c["case"], c["asic"]), c)
+        if c["asic"]:
+            asics_all.add(c["asic"])
+    asics = sorted(asics_all)
+    matrix = [{"suite": s,
+               "rows": [{"case": cname,
+                         "cells": {a: v for (cc, a), v in rows.items() if cc == cname}}
+                        for cname in sorted({k[0] for k in rows})]}
+              for s, rows in sorted(suites.items())]
+    trig = p["trigger"]
+    return _tpl(request, "matrix.html",
+                                      {"me": me, "p": p, "matrix": matrix,
+                                       "asics": asics, "build_id": build_id,
+                                       "trig": trig})
+
+
+# ---- 页面：异常汇总 ----
+
+@app.get("/run/{build_id}/issues")
+def issues_page(request: Request, build_id: int):
+    me, redir = _need_login(request)
+    if redir:
+        return redir
+    p = reads.batch_payload(backend, build_id)
+    if not p:
+        return JSONResponse({"error": "run not found"}, status_code=404)
+    # 失败配置补充最新分析摘要（供异常汇总展示判断依据）
+    failed = []
+    for c in p["failed_cells"]:
+        latest_execs = list(c["latest"].values())
+        latest_execs.sort(key=lambda e: e["execution_id"], reverse=True)
+        analysis = None
+        for e in latest_execs:
+            a = backend.latest_analysis_for_case(e["execution_id"])
+            if a:
+                analysis = a
+                break
+        failed.append({"cell": c, "analysis": analysis})
+    return _tpl(request, "issues.html",
+                                      {"me": me, "p": p, "failed": failed,
+                                       "build_id": build_id})
+
+
+# ---- 页面：失败详情 ----
+
+@app.get("/run/{build_id}/case/{suite}/{case}/{asic}")
+def case_page(request: Request, build_id: int, suite: str, case: str, asic: str):
+    me, redir = _need_login(request)
+    if redir:
+        return redir
+    downs = backend.downstream_builds(build_id)
+    ids = [build_id] + [d["build_id"] for d in downs]
+    rows = backend.dashboard_rows(build_ids=ids, suite_name=suite,
+                                  case_name=case, asic_name=asic)
+    if not rows:
+        return JSONResponse({"error": "case not found"}, status_code=404)
+    rows.sort(key=lambda r: r["case_execution_id"])
+    latest = rows[-1]
+    det = reads.case_detail(backend, latest["case_execution_id"])
+    # 视图（上游口径）不含 execution_started_at，从原始执行行补上
+    raw_exec = det.get("execution") or {}
+    if raw_exec.get("execution_started_at"):
+        latest["execution_started_at"] = raw_exec["execution_started_at"]
+    return _tpl(request, "case.html",
+                                      {"me": me, "det": det, "history": rows,
+                                       # 执行信息块用视图行（含 effective_result/build_id），
+                                       # det.execution 是原始表行（无这两列）
+                                       "latest": latest,
+                                       "build_id": build_id, "suite": suite,
+                                       "case": case, "asic": asic})
+
+
+# ---- JSON：搜索 / 日志 ----
+
+@app.get("/api/search")
+def api_search(request: Request, q: str = ""):
+    me, _ = _me(request), None
+    if _me(request) is None:
+        return JSONResponse({"error": "未登录"}, status_code=401)
+    q = (q or "").strip()
+    if not q:
+        return {"q": q, "cases": [], "builds": []}
+    r = backend.search(q, limit=20)
+    return {"q": q,
+            "cases": [{"case_execution_id": c["case_execution_id"],
+                       "suite": c["suite_name"], "case": c["case_name"],
+                       "asic": c["asic_name"], "build_id": c["build_id"],
+                       "status": c["effective_result"]} for c in r["cases"]],
+            "builds": [{"build_id": b["build_id"], "job": b["job_full_name"],
+                        "build_number": b["build_number"],
+                        "kernel_branch": b.get("kernel_branch")}
+                       for b in r["builds"]]}
+
+
+@app.get("/api/log")
+def api_log(request: Request, case_execution_id: int):
+    if _me(request) is None:
+        return JSONResponse({"error": "未登录"}, status_code=401)
+    e = backend.case_execution(case_execution_id)
+    if not e:
+        return JSONResponse({"error": "execution not found"}, status_code=404)
+    return {"case": e["case_name"], "status": e["case_status"],
+            "error_details": e["error_details"],
+            "stdout_excerpt": e["stdout_excerpt"], "stderr_excerpt": e["stderr_excerpt"]}
+
+
+# ---- JSON：人工审查 ----
+
+class ReviewBody(BaseModel):
+    case_execution_id: int
+    reviewer_note: str | None = None
+    reviewed_result: str | None = None   # PASS / FAIL / None(回退)
+    blocking_decision: str | None = None
+    category_id: int | None = None
+
+
+def _invalidate_review_day(build_id):
+    """审查写入后失效"该批次所在天"的概览缓存（§7.3）；定位不到那天则全失效兜底。"""
+    try:
+        b = backend.build_by_id(build_id)
+        started = (b or {}).get("started_at")
+        if started is None:
+            raise ValueError("build 无开始时间")
+        agg.invalidate_day(started.astimezone(timezone.utc).date())
+    except Exception:
+        agg.invalidate_all()
+
+
+def _check_review(request: Request, body):
+    me = _me(request)
+    if me is None:
+        return JSONResponse({"error": "未登录"}, status_code=401), None
+    if "review" not in me["perms"]:
+        return JSONResponse({"error": "当前账号缺少权限：review"}, status_code=403), None
+    if body.reviewed_result not in (None, "PASS", "FAIL"):
+        return JSONResponse({"error": "reviewed_result 须为 PASS / FAIL 或 null（回退）"}, 400), None
+    if body.blocking_decision not in (None, "Blocking", "Non-blocking", "Needs Review"):
+        return JSONResponse({"error": "blocking_decision 取值非法"}, 400), None
+    return None, me
+
+
+@app.post("/api/reviews")
+def api_review(request: Request, body: ReviewBody):
+    err, me = _check_review(request, body)
+    if err:
+        return err
+    rid = backend.append_review(
+        case_execution_id=body.case_execution_id, reviewer_id=me["name"],
+        reviewed_result=body.reviewed_result,
+        blocking_decision=body.blocking_decision,
+        category_id=body.category_id, comment=body.reviewer_note)
+    # 失效该执行所在天的缓存（执行 → 所属 build → 开始日期）
+    try:
+        bid = backend.case_execution_build_id(body.case_execution_id)
+    except Exception:
+        bid = None
+    if bid is not None:
+        _invalidate_review_day(bid)
+    else:
+        agg.invalidate_all()
+    return {"ok": True, "review_id": rid}
+
+
+class CellReviewBody(BaseModel):
+    """整格审查：不需要 case_execution_id（服务端展开到该格全部执行）。"""
+    build_id: int
+    suite: str
+    case: str
+    asic: str
+    reviewer_note: str | None = None
+    reviewed_result: str | None = None   # PASS / FAIL / None(回退)
+    blocking_decision: str | None = None
+    category_id: int | None = None
+
+
+@app.post("/api/reviews/cell")
+def api_review_cell(request: Request, body: CellReviewBody):
+    """整格审查（D8 策略：写满该格当前批次的全部执行）。"""
+    err, me = _check_review(request, body)
+    if err:
+        return err
+    # 执行挂在下游 build 上：展开 Trigger + 全部下游
+    downs = backend.downstream_builds(body.build_id)
+    ids = [body.build_id] + [d["build_id"] for d in downs]
+    rows = backend.dashboard_rows(build_ids=ids, suite_name=body.suite,
+                                  case_name=body.case, asic_name=body.asic)
+    if not rows:
+        return JSONResponse({"error": "格子无执行记录"}, status_code=404)
+    ids = []
+    for r in rows:
+        ids.append(backend.append_review(
+            case_execution_id=r["case_execution_id"], reviewer_id=me["name"],
+            reviewed_result=body.reviewed_result,
+            blocking_decision=body.blocking_decision,
+            category_id=body.category_id, comment=body.reviewer_note))
+    _invalidate_review_day(body.build_id)
+    return {"ok": True, "review_ids": ids, "applied_to": len(ids)}
+
+
+# ---- JSON：用户管理 ----
+
+@app.get("/api/admin/users")
+def admin_users(request: Request):
+    me = _me(request)
+    if me is None:
+        return JSONResponse({"error": "未登录"}, status_code=401)
+    if "manage_users" not in me["perms"]:
+        return JSONResponse({"error": "当前账号缺少权限：manage_users"}, status_code=403)
+    return {"users": auth.list_users(), "groups": auth.list_groups()}
+
+
+class UserBody(BaseModel):
+    username: str
+    password: str
+    group_id: int
+
+
+@app.post("/api/admin/users")
+def admin_create_user(request: Request, body: UserBody):
+    me = _me(request)
+    if me is None or "manage_users" not in me["perms"]:
+        return JSONResponse({"error": "无权限"}, status_code=403)
+    try:
+        u = auth.create_user(body.username.strip(), body.password, body.group_id)
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+    return {"ok": True, "user": u}
+
+
+class UserUpdateBody(BaseModel):
+    group_id: int | None = None
+    password: str | None = None
+
+
+class GroupPermsBody(BaseModel):
+    perms: list[str] = []
+
+
+def _admin_me(request):
+    """manage_users 校验：返回 (me, 错误响应)。"""
+    me = _me(request)
+    if me is None:
+        return None, JSONResponse({"error": "未登录"}, status_code=401)
+    if "manage_users" not in me["perms"]:
+        return None, JSONResponse({"error": "当前账号缺少权限：manage_users"},
+                                  status_code=403)
+    return me, None
+
+
+@app.get("/admin/users")
+def admin_users_page(request: Request):
+    """用户管理页面（manage_users）。"""
+    me, redir = _need_login(request)
+    if redir:
+        return redir
+    if "manage_users" not in me["perms"]:
+        return JSONResponse({"error": "当前账号缺少权限：manage_users"},
+                            status_code=403)
+    return _tpl(request, "admin.html",
+                                      {"me": me, "users": auth.list_users(),
+                                       "groups": auth.list_groups(),
+                                       "perms": auth.PERMS})
+
+
+@app.put("/api/admin/users/{uid}")
+def admin_update_user(request: Request, uid: int, body: UserUpdateBody):
+    _, err = _admin_me(request)
+    if err:
+        return err
+    try:
+        auth.update_user(uid, group_id=body.group_id, password=body.password)
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+    return {"ok": True}
+
+
+@app.delete("/api/admin/users/{uid}")
+def admin_delete_user(request: Request, uid: int):
+    me, err = _admin_me(request)
+    if err:
+        return err
+    try:
+        auth.delete_user(uid, me["id"])
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+    return {"ok": True}
+
+
+@app.put("/api/admin/groups/{gid}/perms")
+def admin_set_group_perms(request: Request, gid: int, body: GroupPermsBody):
+    _, err = _admin_me(request)
+    if err:
+        return err
+    auth.set_group_perms(gid, body.perms)
+    return {"ok": True}

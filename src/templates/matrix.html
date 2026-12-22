@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-head">
+  <h1>{{ _("测试矩阵") }} <span class="dim">{{ _("批次") }} #{{ trig.build_number }} · {{ trig.kernel_branch or '' }}</span></h1>
+  <nav class="tabs">
+    <a class="tab" href="/run/{{ build_id }}">{{ _("批次概览") }}</a>
+    <a class="tab active" href="/run/{{ build_id }}/matrix">{{ _("测试矩阵") }}</a>
+    <a class="tab" href="/run/{{ build_id }}/issues">{{ _("异常汇总") }}</a>
+  </nav>
+  <div class="summary">{{ _("失败") }} {{ p.stats.fail }} · {{ _("通过") }} {{ p.stats.pass }} · {{ _("跳过") }} {{ p.stats.skip }}
+    · {{ p.stats.exec_fail_total }} {{ _("次失败执行") }} · {{ p.cells|length }} {{ _("个用例×平台配置") }}</div>
+</div>
+<table class="matrix">
+  <tr><th>{{ _("Suite / 用例") }}</th>{% for a in asics %}<th>{{ a }}</th>{% endfor %}</tr>
+  {% for s in matrix %}
+  <tr class="suite-row"><td colspan="{{ asics|length + 1 }}"><b>{{ s.suite }}</b></td></tr>
+  {% for row in s.rows %}
+  <tr>
+    <td class="case-name">{{ row.case }}</td>
+    {% for a in asics %}
+    {% set c = row.cells.get(a) %}
+    <td>
+      {% if c %}
+      <div class="cell st-{{ c.status }}" data-build="{{ build_id }}" data-suite="{{ s.suite }}"
+           data-case="{{ row.case }}" data-asic="{{ a }}">
+        <a class="cell-link" href="/run/{{ build_id }}/case/{{ s.suite }}/{{ row.case }}/{{ a }}">
+          {% if c.status == 'fail' %}✕ {{ c.fail_count }}{% elif c.status == 'pass' %}✓{% elif c.status == 'running' %}⟳{% elif c.status == 'skip' %}–{% else %}?{% endif %}
+        </a>
+        {% if c.exec_count > 1 %}<span class="rerun">×{{ c.exec_count }}</span>{% endif %}
+        {% if me and 'review' in me.perms %}
+        <span class="cell-actions">
+          <button class="rv" data-v="PASS" title="{{ _("确认误报（放行整格）") }}">✓</button>
+          <button class="rv" data-v="FAIL" title="{{ _("确认失败") }}">✕</button>
+          <button class="rv" data-v="null" title="{{ _("回退到机器结果") }}">↺</button>
+        </span>
+        {% endif %}
+      </div>
+      {% else %}<span class="empty-cell">·</span>{% endif %}
+    </td>
+    {% endfor %}
+  </tr>
+  {% endfor %}
+  {% endfor %}
+</table>
+<p class="legend">{{ _("✓ 通过 · ✕ 失败（数字=失败执行数） · ⟳ 运行中 · – 跳过 · ↺ 按钮=人工审查（放行整格/确认/回退）") }}</p>
+{% endblock %}

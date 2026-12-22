@@ -1,0 +1,138 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>{{ _("每日概览") }}</h1>
+    <p class="sub">{{ _("今天哪些分支有异常？展开分支查看当日 Trigger 批次与近 14 天失败热图。") }}</p>
+  </div>
+</div>
+
+<form class="filterbar card" method="get" action="/">
+  <label>{{ _("日期") }}
+    <select name="day" onchange="this.form.submit()">
+      {% for d in day_options %}
+      <option value="{{ d.iso }}" {% if d.iso == state.day %}selected{% endif %}>
+        {{ d.iso }}{% if d.is_today %}（{{ _("今天") }}）{% endif %}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>{{ _("分支") }}
+    <select name="branch" onchange="this.form.submit()">
+      <option value="all" {% if state.branch == 'all' %}selected{% endif %}>{{ _("全部分支") }}</option>
+      {% for bname in all_branches %}
+      <option value="{{ bname }}" {% if bname == state.branch %}selected{% endif %}>{{ bname }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>{{ _("业务版本") }}
+    <select name="biz" onchange="this.form.submit()">
+      <option value="all" {% if state.biz == 'all' %}selected{% endif %}>{{ _("全部版本") }}</option>
+      {% for v in biz_options %}
+      <option value="{{ v }}" {% if v|string == state.biz %}selected{% endif %}>{{ v }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <div class="chips">
+    {% for q, label in [('all', _("全部")), ('fail', _("有异常")), ('running', _("未完成"))] %}
+    <a class="chip filter-chip {{ 'on' if state.quick == q }}"
+       href="?day={{ state.day }}&branch={{ state.branch }}&biz={{ state.biz }}&quick={{ q }}">{{ label }}</a>
+    {% endfor %}
+  </div>
+</form>
+
+{% for c in cards %}
+<div class="card branch-card {{ '' if c.expanded else 'collapsed' }}" data-branch="{{ c.name }}">
+  <button class="branch-head" type="button" data-action="ov-toggle">
+    <span class="caret {{ 'open' if c.expanded }}">▸</span>
+    <span class="branch-name">{{ c.name }}</span>
+    <span class="branch-desc">{{ c.desc }}</span>
+    {% if c.conc == 'fail' %}<span class="badge b-bad">{{ _("有异常") }}</span>
+    {% elif c.conc == 'running' %}<span class="badge b-run"><span class="spin"></span>{{ _("进行中") }}</span>
+    {% elif c.conc == 'none' %}<span class="badge b-mut">{{ _("未运行") }}</span>
+    {% else %}<span class="badge b-ok">{{ _("正常") }}</span>{% endif %}
+    <span class="branch-meta">{{ c.trigs|length }} {{ _("次 Trigger") }} ·
+      <b class="{{ 'tx-err' if c.failed else '' }}">{{ c.failed }}</b> {{ _("失败用例") }}
+      {% if c.waived %} · <span class="tx-ok">{{ _("放行") }} {{ c.waived }}</span>{% endif %}</span>
+  </button>
+  <div class="branch-body">
+    {% if not c.shown %}
+    <div class="empty-note">{{ _("当前筛选条件下没有批次。") if c.trigs else _("该日期没有 Trigger 记录（未运行）。") }}</div>
+    {% else %}
+    <table class="trig-table">
+      <thead>
+        <tr><th>Trigger</th><th>{{ _("触发时间") }}</th><th>Commit</th><th>{{ _("触发结果") }}</th>
+        <th>{{ _("下游进度") }}</th>
+        <th title="{{ _("配置口径：最新结果为失败的 用例×平台 配置数；重跑不重复计数，人工放行不计入") }}">{{ _("失败用例") }}</th>
+        <th>{{ _("Job 异常") }}</th></tr>
+      </thead>
+      <tbody>
+      {% for r in c.shown %}
+      <tr>
+        <td><a class="run-link" href="/run/{{ r.build_id }}">#{{ r.build_number }}</a>
+          <span class="trig-job" title="{{ _("自建 Trigger Pipeline：一次触发批量拉起下游测试 Job") }}">{{ r.job }} · {{ _("自建") }}</span></td>
+        <td>{{ r.started_at.strftime('%H:%M') if r.started_at else '' }}</td>
+        <td><code class="mono">{{ r.kernel_commit_id }}</code></td>
+        <td>{% if r.result == 'SUCCESS' %}<span class="badge b-ok">SUCCESS</span>
+            {% elif r.result == 'RUNNING' or not r.result %}<span class="badge b-run"><span class="spin"></span>RUNNING</span>
+            {% else %}<span class="badge b-bad">{{ r.result }}</span>{% endif %}</td>
+        <td><div class="prog"><div class="prog-bar"><i style="width: {{ r.pct }}%"></i></div>
+          <span>{{ r.done }}/{{ r.total }}{% if r.running %} · <span class="tx-run">{{ r.running }} {{ _("运行中") }}</span>{% endif %}</span></div></td>
+        <td>{% if r.failed %}<b class="tx-err">{{ r.failed }}</b>{% else %}<span class="tx-mut">0</span>{% endif %}
+          {% if r.blocking %} <span class="badge b-bad sm">{{ _("阻塞") }} {{ r.blocking }}</span>{% endif %}
+          {% if r.waived %} <span class="badge b-ok sm" title="{{ _("机器失败但已人工确认通过，不计入失败") }}">{{ _("放行") }} {{ r.waived }}</span>{% endif %}</td>
+        <td>{% if r.abnormal %}<b class="tx-warn">{{ r.abnormal }}</b>{% else %}<span class="tx-mut">0</span>{% endif %}</td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    {% endif %}
+
+    <div class="heat-wrap">
+      <div class="heat-top">
+        <span class="heat-title">{{ _("失败分布 · 近 14 天") }}</span>
+        <div class="chips sm">
+          <button class="chip filter-chip on" type="button" data-action="heat-dim" data-dim="ASIC">{{ _("按") }} ASIC</button>
+          <button class="chip filter-chip" type="button" data-action="heat-dim" data-dim="OS">{{ _("按") }} OS</button>
+        </div>
+        <span class="heat-hint">{{ _("点击数字查看当日该平台的失败列表") }}</span>
+      </div>
+      {% for dim, rows_list, heat_key in [('ASIC', asics, 'heat_asic'), ('OS', oses, 'heat_os')] %}
+      <div class="heat-scroll heat-dim-{{ dim }} {{ '' if dim == 'ASIC' else 'hidden' }}">
+        <table class="heat">
+          <thead><tr><th class="heat-rowhead">{{ dim }}</th>
+            {% for col in heat_cols %}
+            <th class="{{ 'heat-today' if col.is_today }}">{{ col.label }}</th>
+            {% endfor %}</tr></thead>
+          <tbody>
+          {% for row in rows_list %}
+          <tr><td class="heat-rowhead">{{ row }}</td>
+            {% for h in c[heat_key][row] %}
+            {% set cls = 'heat-none' if h.untested else ('heat-4' if h.fails >= 10 else ('heat-3' if h.fails >= 6 else ('heat-2' if h.fails >= 3 else ('heat-1' if h.fails >= 1 else 'heat-0')))) %}
+            <td><button class="heat-cell {{ cls }} {{ 'heat-today-col' if h.date == today }}"
+                   data-action="heat-cell" data-branch="{{ c.name }}" data-dim="{{ dim }}"
+                   data-row="{{ row }}" data-day="{{ h.date }}"
+                   {% if h.untested %}title="{{ _("未测试") }}"{% endif %}>{{ h.fails or '' }}{% if h.running and not h.fails %}<span class="heat-run-dot"></span>{% endif %}</button></td>
+            {% endfor %}
+          </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% endfor %}
+      <div class="heat-legend">
+        <span><i class="heat-0"></i>{{ _("无失败") }}</span>
+        <span><i class="heat-1"></i>1–2</span>
+        <span><i class="heat-2"></i>3–5</span>
+        <span><i class="heat-3"></i>6–9</span>
+        <span><i class="heat-4"></i>≥10</span>
+        <span><i class="heat-none"></i>{{ _("未测试") }}</span>
+        <span><i class="heat-run"></i>{{ _("运行中") }}</span>
+        <span class="heat-today-note">{{ _("蓝框 = 今天") }}</span>
+      </div>
+    </div>
+  </div>
+</div>
+{% endfor %}
+
+<div id="drawer-root"></div>
+{% endblock %}
