@@ -1,0 +1,12 @@
+{% from "_macros.html" import job_badge, dur %}
+<div class="job-card {{ 'abnormal' if c.abnormal }} {{ 'running' if c.status == 'RUNNING' }}">
+  <div class="job-top"><code class="mono">{{ c.job }}</code><span class="job-build">#{{ c.build_number }}</span>{{ job_badge(c.status) }}</div>
+  <div class="job-meta">{{ c.os_list|join(' · ') }}{% for a in c.asics %} <span class="tag">{{ a }}</span>{% endfor %}</div>
+  <div class="job-meta" title="{{ _("执行记录口径：该 Job 的 PASS / FAIL 执行条数（含重跑、跨全部 OS）；配置级失败数见「异常汇总」") }}">{{ _("耗时") }} {{ dur(c.duration_ms, _) }} · {{ _("用例") }} <b class="tx-ok">{{ c.pass_count }} {{ _("通过") }}</b>{% if c.fail_count %} · <b class="tx-err">{{ c.fail_count }} {{ _("失败") }}</b>{% endif %}</div>
+  {% if c.missing_report %}<div class="job-reason">⚠ {{ _("报告缺失（构建完成但无 junit 归档）") }}</div>{% endif %}
+  {% if c.abnormal %}<div class="job-reason"><b>{{ _("Job 异常") }}</b>{{ _("（非用例失败）") }}：{{ c.abnormal.summary }}</div>{% endif %}
+  <div class="job-actions">
+    <a class="btn sm ghost" href="/run/{{ build_id }}/matrix">{{ _("测试矩阵") }} →</a>
+    {% if c.abnormal %}<a class="btn sm ghost" href="/run/{{ build_id }}/issues">{{ _("异常汇总") }} →</a>{% endif %}
+  </div>
+</div>

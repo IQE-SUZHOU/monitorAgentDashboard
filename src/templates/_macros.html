@@ -1,0 +1,16 @@
+{% macro job_badge(s) %}
+{% if s == 'SUCCESS' %}<span class="badge b-ok">SUCCESS</span>
+{% elif s in ('FAILURE', 'ABORTED') %}<span class="badge b-bad">{{ s }}</span>
+{% elif s == 'RUNNING' %}<span class="badge b-run"><span class="spin"></span>RUNNING</span>
+{% else %}<span class="badge b-mut">{{ s or '—' }}</span>{% endif %}
+{% endmacro %}
+{% macro dur(ms, _) %}
+{% if ms is none %}{{ _("运行中") }}
+{% else %}{% set sec = (ms // 1000) | int %}{% set m = sec // 60 %}{% if m %}{{ m }} {{ _("分") }} {{ sec % 60 }} {{ _("秒") }}{% else %}{{ sec }} {{ _("秒") }}{% endif %}{% endif %}
+{% endmacro %}{% macro case_badge(s) %}
+{% set u = (s or '') | upper %}
+{% if u in ('PASSED', 'PASS', 'SUCCESS') %}<span class="badge b-ok">{{ u }}</span>
+{% elif u in ('FAILED', 'FAIL', 'FAILURE') %}<span class="badge b-bad">{{ u }}</span>
+{% elif u == 'RUNNING' %}<span class="badge b-run"><span class="spin"></span>RUNNING</span>
+{% else %}<span class="badge b-mut">{{ s or '—' }}</span>{% endif %}
+{% endmacro %}

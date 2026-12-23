@@ -1,42 +1,54 @@
 {% extends "base.html" %}
+{% from "_macros.html" import job_badge, dur %}
 {% block content %}
-{% set t = p.trigger %}
-<div class="page-head">
-  <h1>{{ _("批次") }} #{{ t.build_number }} <span class="dim">{{ _("（自建 Pipeline 触发）") }}</span></h1>
-  <div class="head-meta">
-    {% if t.kernel_branch %}<span class="chip">{{ t.kernel_branch }}</span>{% endif %}
-    {% if t.kernel_osdb_build_id %}<span class="chip">{{ _("业务版本") }} {{ t.kernel_osdb_build_id }}</span>{% endif %}
-    {% if t.kernel_commit_id %}<span class="mono chip">{{ t.kernel_commit_id }}</span>{% endif %}
-    <span class="badge {{ 'b-ok' if t.result == 'SUCCESS' else 'b-bad' }}">{{ t.result or _("运行中") }}</span>
-    <span class="dim">{{ t.started_at }}</span>
-  </div>
-  <nav class="tabs">
-    <a class="tab active" href="/run/{{ build_id }}">{{ _("批次概览") }}</a>
-    <a class="tab" href="/run/{{ build_id }}/matrix">{{ _("测试矩阵") }}</a>
-    <a class="tab" href="/run/{{ build_id }}/issues">{{ _("异常汇总") }}</a>
-  </nav>
-</div>
-<div class="stat-cards">
-  <div class="card"><div class="num">{{ p.job_cards|length }}</div><div class="lbl">{{ _("下游 Job") }}</div></div>
-  <div class="card"><div class="num">{{ p.stats.fail }}</div><div class="lbl">{{ _("失败配置") }}</div></div>
-  <div class="card"><div class="num">{{ p.stats.exec_fail_total }}</div><div class="lbl">{{ _("失败执行（含重跑）") }}</div></div>
-  <div class="card {{ 'warn' if p.missing_reports }}"><div class="num">{{ p.missing_reports|length }}</div><div class="lbl">{{ _("报告缺失") }}</div></div>
-  <div class="card {{ 'warn' if p.job_anomalies }}"><div class="num">{{ p.job_anomalies|length }}</div><div class="lbl">{{ _("Job 异常") }}</div></div>
-</div>
-<h2>{{ _("下游 Job（Trigger fan-out）") }}</h2>
-<div class="job-grid">
-  {% for c in p.job_cards %}
-  <div class="job-card {{ 'jc-bad' if c.fail_count else '' }} {{ 'jc-warn' if c.missing_report }}">
-    <div class="jc-head">
-      <span class="mono">{{ c.job }} #{{ c.build_number }}</span>
-      <span class="badge {{ 'b-ok' if c.status == 'SUCCESS' else ('b-bad' if c.status in ('FAILURE','ABORTED') else 'b-mid') }}">{{ c.status }}</span>
+{% set tab = 'summary' %}
+{% include "_run_head.html" %}
+{% set t = p.trigger %}{% set st = p.run_stats %}
+
+<div class="card fanout">
+  <div class="fanout-trigger">
+    <div class="fanout-node">
+      <span class="tag">Trigger · {{ _("自建 Pipeline") }}</span>
+      <h3>{{ t.job }} #{{ t.build_number }}</h3>
+      {{ job_badge(t.result) }}
+      <p class="sub">{{ _("一次触发批量拉起下游全部测试 Job，覆盖不同 GPU / OS / 测试计划。Trigger 成功不代表下游全部成功。") }}</p>
     </div>
-    <div class="jc-stats">{{ _("通过") }} {{ c.pass_count }} · {{ _("失败") }} {{ c.fail_count }} · {{ _("执行") }} {{ c.exec_count }}</div>
-    {% if c.missing_report %}<div class="jc-flag warn">⚠ {{ _("报告缺失（构建完成但无 junit 归档）") }}</div>{% endif %}
-    {% for a in p.job_anomalies %}{% if a.card.build_id == c.build_id %}
-    <div class="jc-flag bad">{{ _("Job 异常：") }}{{ a.summary }}</div>
-    {% endif %}{% endfor %}
   </div>
-  {% endfor %}
+  <div class="fanout-arrow">⟶</div>
+  <div class="fanout-main">
+    {% if big %}
+    <div class="fanout-ctl">
+      <div class="chips sm">
+        {% for key, label in [('all', _("全部") ~ ' ' ~ p.job_cards|length),
+                              ('abnormal', _("异常") ~ ' ' ~ n_abn),
+                              ('running', _("运行中") ~ ' ' ~ n_run),
+                              ('fail', _("有失败") ~ ' ' ~ n_fail)] %}
+        <a class="chip filter-chip {{ 'on' if flt == key }}" href="?f={{ key }}{{ '&open=1' if opened }}">{{ label }}</a>
+        {% endfor %}
+      </div>
+      <button class="btn sm ghost" type="button" data-action="fanout-toggle">{{ _("展开全部") }} {{ shown|length + extra|length }}</button>
+      <span class="sub">{{ _("已收起，需关注优先显示") if not opened else _("已显示全部") }}</span>
+    </div>
+    {% endif %}
+    <div class="fanout-jobs">
+      {% for c in shown %}{% include "_job_card.html" %}{% endfor %}
+    </div>
+    {% if extra %}
+    <div class="fanout-extra {{ '' if opened else 'hidden' }}">
+      <div class="fanout-jobs">
+        {% for c in extra %}{% include "_job_card.html" %}{% endfor %}
+      </div>
+    </div>
+    {% endif %}
+  </div>
+</div>
+
+{% if st.failed + st.abnormal + st.missing %}
+<div class="card attention">
+  <div><b>{{ _("本批次有") }} {{ st.failed + st.abnormal + st.missing }} {{ _("条需要排查的记录") }}</b>
+    <p class="sub">{{ _("包含用例失败、Job 异常与报告缺失，已区分“测试未开始”与“用例失败”。") }}</p></div>
+  <a class="btn" href="/run/{{ build_id }}/issues">{{ _("打开异常汇总") }} →</a>
+</div>
+{% endif %}
 </div>
 {% endblock %}

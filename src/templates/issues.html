@@ -1,49 +1,71 @@
 {% extends "base.html" %}
+{% from "_macros.html" import job_badge %}
 {% block content %}
-{% set t = p.trigger %}
-<div class="page-head">
-  <h1>{{ _("异常汇总") }} <span class="dim">{{ _("批次") }} #{{ t.build_number }}</span></h1>
-  <nav class="tabs">
-    <a class="tab" href="/run/{{ build_id }}">{{ _("批次概览") }}</a>
-    <a class="tab" href="/run/{{ build_id }}/matrix">{{ _("测试矩阵") }}</a>
-    <a class="tab active" href="/run/{{ build_id }}/issues">{{ _("异常汇总") }}</a>
-  </nav>
-</div>
+{% set tab = 'issues' %}
+{% include "_run_head.html" %}
+{% set t = p.trigger %}{% set st = p.run_stats %}
+<div class="iss-page">
 
-<h2>{{ _("用例失败（配置口径，按生效结果）") }} · {{ failed|length }}</h2>
-{% for f in failed %}
-{% set c = f.cell %}
-<div class="issue-card">
-  <div class="ic-head">
-    <a href="/run/{{ build_id }}/case/{{ c.suite }}/{{ c.case }}/{{ c.asic }}"><b>{{ c.suite }}/{{ c.case }}</b></a>
-    <span class="chip">{{ c.asic }}</span>
-    <span class="badge b-bad">{{ _("失败执行数") }} {{ c.fail_count }}</span>
+<div class="issue-group">
+  <h2>{{ _("用例失败（配置口径，按生效结果）") }} <span class="cnt">{{ failed|length }}</span>
+    {% if st.waived %}<small>{{ _("另有") }} {{ st.waived }} {{ _("项机器失败已人工放行，不计入") }}</small>{% endif %}</h2>
+  {% if not failed %}<div class="empty-note">{{ _("无用例失败。") }}</div>{% endif %}
+  {% for f in failed %}{% set c = f.cell %}
+  <div class="card issue-card">
+    <div class="issue-top">
+      <a class="mono" href="/run/{{ build_id }}/case/{{ c.suite }}/{{ c.case }}/{{ c.asic }}"><b>{{ c.suite }}/{{ c.case }}</b></a>
+      <span class="tag">{{ c.asic }}</span>
+      {% if f.blocking %}<span class="badge b-bad sm">Blocking</span>
+      {% elif f.human %}<span class="badge b-mid sm">{{ _("人工不通过") }}{% if f.reviewer %} · {{ f.reviewer }}{% endif %}</span>
+      {% else %}<span class="badge b-bad sm">Failed</span>{% endif %}
+    </div>
+    {% if f.error %}<div class="issue-raw mono">{{ f.error }}</div>{% endif %}
+    {% if f.analysis %}
+    <div class="issue-basis">{{ _("判断依据：") }}{{ f.analysis.summary }}
+      {% if f.analysis.failure_stage %}{{ _("阶段：") }}{{ f.analysis.failure_stage }}{% endif %}
+      {% if f.analysis.next_action %}{{ _("建议先查：") }}{{ f.analysis.next_action }}{% endif %}</div>
+    {% endif %}
+    <div class="issue-actions">
+      <a class="btn sm" href="/run/{{ build_id }}/case/{{ c.suite }}/{{ c.case }}/{{ c.asic }}">{{ _("失败详情") }} →</a>
+      <a class="btn sm ghost" href="/run/{{ build_id }}/case/{{ c.suite }}/{{ c.case }}/{{ c.asic }}#history">{{ _("执行记录") }}</a>
+    </div>
   </div>
-  {% if f.analysis %}
-  <div class="ic-analysis">
-    <div><b>{{ _("Agent 分析：") }}</b>{{ f.analysis.summary }}</div>
-    {% if f.analysis.failure_stage %}<div class="dim">{{ _("阶段：") }}{{ f.analysis.failure_stage }}</div>{% endif %}
-    {% if f.analysis.next_action %}<div class="dim">{{ _("建议先查：") }}{{ f.analysis.next_action }}</div>{% endif %}
+  {% endfor %}
+</div>
+
+<div class="issue-group">
+  <h2>{{ _("Job 异常") }} <span class="cnt">{{ p.job_anomalies|length }}</span>
+    <small>{{ _("发生在测试开始前，不计入用例失败") }}</small></h2>
+  {% if not p.job_anomalies %}<div class="empty-note">{{ _("无 Job 异常。") }}</div>{% endif %}
+  {% for a in p.job_anomalies %}
+  <div class="card issue-card warn-edge">
+    <div class="issue-top">
+      <code class="mono">{{ a.card.job }} #{{ a.card.build_number }}</code>
+      {{ job_badge(a.card.status) }}
+      <span class="badge b-mid sm">{{ _("Job 异常") }}</span>
+    </div>
+    <div class="issue-raw mono">{{ a.summary }}</div>
+    <div class="issue-basis">{{ _("判断依据：失败发生在环境准备阶段，JUnit 未生成 —— 属于基础设施问题，影响") }}
+      {{ a.card.asics|join(' / ') }} {{ _("的结果采集。") }}
+      {% if a.next_action %}{{ _("建议先查：") }}{{ a.next_action }}{% endif %}</div>
   </div>
-  {% else %}<div class="dim">{{ _("尚无 Agent 分析") }}</div>{% endif %}
+  {% endfor %}
 </div>
-{% else %}<p class="empty">{{ _("无失败配置") }}</p>{% endfor %}
 
-<h2>{{ _("报告缺失") }} · {{ p.missing_reports|length }} <span class="dim">{{ _("（缺失 ≠ 零失败）") }}</span></h2>
-{% for c in p.missing_reports %}
-<div class="issue-card warn">
-  <span class="mono">{{ c.job }} #{{ c.build_number }}</span>
-  <span class="badge b-mid">{{ c.status }}</span>
-  <span class="dim">{{ _("构建完成但无 junit 归档") }}</span>
+<div class="issue-group">
+  <h2>{{ _("报告缺失") }} <span class="cnt">{{ p.missing_reports|length }}</span>
+    <small>{{ _("缺失 ≠ 零失败，需补齐证据") }}</small></h2>
+  {% if not p.missing_reports %}<div class="empty-note">{{ _("无缺失报告。") }}</div>{% endif %}
+  {% for c in p.missing_reports %}
+  <div class="card issue-card mut-edge">
+    <div class="issue-top">
+      <code class="mono">{{ c.job }} #{{ c.build_number }}</code>
+      {{ job_badge(c.status) }}
+      <span class="badge b-mut sm">{{ _("缺失") }}</span>
+    </div>
+    <div class="issue-basis">{{ _("构建完成但无 junit 归档") }}</div>
+  </div>
+  {% endfor %}
 </div>
-{% else %}<p class="empty">{{ _("无") }}</p>{% endfor %}
-
-<h2>{{ _("Job 异常（测试未开始）") }} · {{ p.job_anomalies|length }}</h2>
-{% for a in p.job_anomalies %}
-<div class="issue-card bad">
-  <span class="mono">{{ a.card.job }} #{{ a.card.build_number }}</span>
-  <div>{{ a.summary }}</div>
-  {% if a.next_action %}<div class="dim">{{ _("建议：") }}{{ a.next_action }}</div>{% endif %}
 </div>
-{% else %}<p class="empty">{{ _("无") }}</p>{% endfor %}
 {% endblock %}

@@ -1,46 +1,109 @@
 {% extends "base.html" %}
 {% block content %}
-<div class="page-head">
-  <h1>{{ _("测试矩阵") }} <span class="dim">{{ _("批次") }} #{{ trig.build_number }} · {{ trig.kernel_branch or '' }}</span></h1>
-  <nav class="tabs">
-    <a class="tab" href="/run/{{ build_id }}">{{ _("批次概览") }}</a>
-    <a class="tab active" href="/run/{{ build_id }}/matrix">{{ _("测试矩阵") }}</a>
-    <a class="tab" href="/run/{{ build_id }}/issues">{{ _("异常汇总") }}</a>
-  </nav>
-  <div class="summary">{{ _("失败") }} {{ p.stats.fail }} · {{ _("通过") }} {{ p.stats.pass }} · {{ _("跳过") }} {{ p.stats.skip }}
-    · {{ p.stats.exec_fail_total }} {{ _("次失败执行") }} · {{ p.cells|length }} {{ _("个用例×平台配置") }}</div>
+{% set tab = 'matrix' %}
+{% include "_run_head.html" %}
+{% set s = p.summary %}
+<div class="mx-page">
+
+<div class="card matrix-card">
+  <div class="mx-summary">
+    <span class="sum-chip err"><b>{{ s.fail }}</b> {{ _("失败") }}</span>
+    <span class="sum-chip err-o"><b>{{ s.blocking }}</b> {{ _("阻塞") }}</span>
+    <span class="sum-chip ok"><b>{{ s.pass }}</b> {{ _("通过") }}</span>
+    <span class="sum-chip warn"><b>{{ s.missing }}</b> {{ _("缺失") }}</span>
+    <span class="sum-note">{{ s.execs }} {{ _("次执行") }} · {{ s.configs }}
+      {{ _("个用例×平台配置（用例数与执行次数分开计；红格数字 = 该配置失败执行记录数，含重跑）") }}</span>
+  </div>
+
+  <form class="mx-filters" method="get">
+    <label class="grow">{{ _("搜索") }}
+      <input id="mx-search" type="search" placeholder="{{ _("用例名 / 平台 / OS / Build") }}"></label>
+    <label>ASIC
+      <select name="asic" onchange="this.form.submit()">
+        <option value="all">{{ _("全部 ASIC") }}</option>
+        {% for a in p.asics %}
+        <option value="{{ a }}" {% if a == asic_sel %}selected{% endif %}>{{ a }}</option>
+        {% endfor %}
+      </select></label>
+    <label>OS
+      <select name="os" onchange="this.form.submit()">
+        <option value="all">{{ _("全部 OS") }}</option>
+        {% for o in p.oses %}
+        <option value="{{ o }}" {% if o == os_sel %}selected{% endif %}>{{ o }}</option>
+        {% endfor %}
+      </select></label>
+    <label class="switch"><input type="checkbox" id="mx-failed"
+      {% if fail_only %}checked{% endif %}><i></i>{{ _("只看失败") }}</label>
+    <input type="hidden" name="fail" id="mx-fail-hidden" value="{{ 1 if fail_only else 0 }}">
+  </form>
+
+  <div class="mx-toolbar">
+    <button class="btn sm ghost" type="button" data-action="mx-expand">{{ _("展开全部") }}</button>
+    <button class="btn sm ghost" type="button" data-action="mx-collapse">{{ _("收起全部") }}</button>
+    <div class="mx-legend">
+      <span><i class="lg st-fail">1</i>{{ _("失败") }}</span>
+      <span><i class="lg st-pass">✓</i>{{ _("通过") }}</span>
+      <span><i class="lg st-skip">–</i>{{ _("跳过") }}</span>
+      <span><i class="lg st-running">⟳</i>{{ _("运行中") }}</span>
+      <span><i class="lg st-notrun"></i>{{ _("未运行") }}</span>
+    </div>
+  </div>
+
+  <div class="mx-scroll" id="mx-table">
+    {% if not p.suites %}
+    <div class="empty-note">{{ _("没有匹配的用例。试试关闭“只看失败”或清空搜索。") }}</div>
+    {% else %}
+    <table class="matrix2">
+      <thead><tr><th class="mx-name">{{ _("Suite / 用例") }}</th>
+        {% for a in p.cols %}<th>{{ a }}</th>{% endfor %}</tr></thead>
+      <tbody>
+      {% for suite in p.suites %}
+      <tr class="suite-row" data-action="mx-suite" data-suite="{{ suite.suite }}">
+        <td class="mx-name"><span class="caret open">▸</span><b>{{ suite.suite }}</b>
+          <span class="suite-meta">{{ suite.case_count }} {{ _("用例") }}
+            {% if suite.fail_cases %} · <b class="tx-err">{{ suite.fail_cases }} {{ _("失败") }}</b>{% endif %}</span></td>
+        {% for a in p.cols %}
+        {% set m = suite.marks[a] %}
+        <td><span class="suite-mark sm-{{ m.st }}">
+          {% if m.st == 'fail' %}{{ m.n }}{% elif m.st == 'pass' %}✓{% elif m.st == 'running' %}…{% else %}{% endif %}</span></td>
+        {% endfor %}
+      </tr>
+      {% for row in suite.rows %}
+      <tr class="case-row" data-search="{{ (suite.suite + '/' + row.case + ' ' + p.cols|join(' ')) | lower }}">
+        <td class="mx-name"><code class="mono">{{ row.case }}</code></td>
+        {% for a in p.cols %}
+        {% set v = row.cells[a] %}
+        <td>
+          {% if v.st != 'notrun' %}
+          <div class="cell mcell-wrap" data-build="{{ build_id }}" data-suite="{{ suite.suite }}"
+               data-case="{{ row.case }}" data-asic="{{ a }}">
+            <button type="button" class="mcell st-{{ v.st }}" data-action="cell-open"
+                    data-suite="{{ suite.suite }}" data-case="{{ row.case }}" data-asic="{{ a }}"
+               title="{% if v.st == 'fail' %}{{ _("失败") }} {{ v.n }} {{ _("次（执行记录口径，含重跑）· 点击查看执行记录") }}{% elif v.st == 'pass' %}{{ _("通过") }}{% elif v.st == 'skip' %}{{ _("跳过") }}{% elif v.st == 'running' %}{{ _("运行中") }}{% endif %}">
+              {% if v.st == 'fail' %}{{ v.n or '✗' }}{% elif v.st == 'pass' %}✓{% elif v.st == 'skip' %}–{% elif v.st == 'running' %}<span class="spin"></span>{% endif %}
+              {% if v.execs | selectattr('reviewer') | list %}<i class="rv-mark rv-ov">人</i>{% endif %}
+            </button>
+            {% if me and 'review' in me.perms %}
+            <span class="cell-actions">
+              <button class="rv rv-q ok" data-v="PASS" title="{{ _("人工确认通过（放行整格）") }}">✓</button>
+              <button class="rv rv-q no" data-v="FAIL" title="{{ _("人工确认不通过") }}">✕</button>
+              {% if v.execs | selectattr('reviewer') | list %}
+              <button class="rv rv-q cl" data-v="null" title="{{ _("清除人工核对，恢复机器结论") }}">↺</button>
+              {% endif %}
+            </span>
+            {% endif %}
+          </div>
+          {% else %}<span class="mcell st-notrun"></span>{% endif %}
+        </td>
+        {% endfor %}
+      </tr>
+      {% endfor %}
+      {% endfor %}
+      </tbody>
+    </table>
+    {% endif %}
+  </div>
 </div>
-<table class="matrix">
-  <tr><th>{{ _("Suite / 用例") }}</th>{% for a in asics %}<th>{{ a }}</th>{% endfor %}</tr>
-  {% for s in matrix %}
-  <tr class="suite-row"><td colspan="{{ asics|length + 1 }}"><b>{{ s.suite }}</b></td></tr>
-  {% for row in s.rows %}
-  <tr>
-    <td class="case-name">{{ row.case }}</td>
-    {% for a in asics %}
-    {% set c = row.cells.get(a) %}
-    <td>
-      {% if c %}
-      <div class="cell st-{{ c.status }}" data-build="{{ build_id }}" data-suite="{{ s.suite }}"
-           data-case="{{ row.case }}" data-asic="{{ a }}">
-        <a class="cell-link" href="/run/{{ build_id }}/case/{{ s.suite }}/{{ row.case }}/{{ a }}">
-          {% if c.status == 'fail' %}✕ {{ c.fail_count }}{% elif c.status == 'pass' %}✓{% elif c.status == 'running' %}⟳{% elif c.status == 'skip' %}–{% else %}?{% endif %}
-        </a>
-        {% if c.exec_count > 1 %}<span class="rerun">×{{ c.exec_count }}</span>{% endif %}
-        {% if me and 'review' in me.perms %}
-        <span class="cell-actions">
-          <button class="rv" data-v="PASS" title="{{ _("确认误报（放行整格）") }}">✓</button>
-          <button class="rv" data-v="FAIL" title="{{ _("确认失败") }}">✕</button>
-          <button class="rv" data-v="null" title="{{ _("回退到机器结果") }}">↺</button>
-        </span>
-        {% endif %}
-      </div>
-      {% else %}<span class="empty-cell">·</span>{% endif %}
-    </td>
-    {% endfor %}
-  </tr>
-  {% endfor %}
-  {% endfor %}
-</table>
-<p class="legend">{{ _("✓ 通过 · ✕ 失败（数字=失败执行数） · ⟳ 运行中 · – 跳过 · ↺ 按钮=人工审查（放行整格/确认/回退）") }}</p>
+<div id="modal-root"></div>
+</div>
 {% endblock %}
