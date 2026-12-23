@@ -47,6 +47,9 @@ pipeline {
     REG = '172.31.0.3:7777'
     HARBOR_PROJECT = 'monitoragent'
     DEPLOY_JOB = 'monitorAgentDashboard_deploy-image'
+    // Harbor admin 只用于「项目还在不在」这一条预检（只 WARN 不阻断）；
+    // 推拉用的是 jsd 凭据文件里的 robot 账号（账号不进 Jenkins），和 iqe 两个 job 同构
+    HARBOR_ADMIN = credentials('harbor-admin-pass')
   }
 
   options {
@@ -82,8 +85,16 @@ pipeline {
           echo "! 磁盘已用 ${USE}%，构建可能中途写满（先清 docker builder 缓存再跑）"
         fi
 
-        # Harbor 在线 + 项目存在 + 凭据文件在位（用 jsd 凭据文件里的 robot 账号，账号不进 Jenkins）
-        $SSHCMD $JSD 'set -a; . "$HOME/.secrets/monitoragent.env" 2>/dev/null || { echo "✗ 载不动 harbor 凭据文件"; exit 2; }; set +a; CODE=$(curl -s --noproxy "*" -m 10 -u "$HARBOR_USER:$HARBOR_PASS" -o /dev/null -w "%{http_code}" "http://172.31.0.3:7777/v2/"); [ "$CODE" = "200" ] || { echo "✗ Harbor /v2/ 预检不过 → $CODE"; exit 2; }; echo "Harbor 在线（/v2/ 200）"; P=$(curl -s --noproxy "*" -m 10 -u "$HARBOR_USER:$HARBOR_PASS" -o /dev/null -w "%{http_code}" "http://172.31.0.3:7777/api/v2.0/projects/monitoragent"); [ "$P" = "200" ] || { echo "✗ Harbor 项目 monitoragent 不存在或无权限（HTTP $P）"; exit 2; }; echo "Harbor 项目 monitoragent 在位"' || exit 2
+        # Harbor 在线 + robot 凭据有效（用 jsd 凭据文件里的 robot 账号，账号不进 Jenkins）。
+        # 项目存在性另用 admin 凭据查（robot 账号权限只覆盖仓库推拉，查项目元数据只会 403）。
+        $SSHCMD $JSD 'set -a; . "$HOME/.secrets/monitoragent.env" 2>/dev/null || { echo "✗ 载不动 harbor 凭据文件"; exit 2; }; set +a; CODE=$(curl -s --noproxy "*" -m 10 -u "$HARBOR_USER:$HARBOR_PASS" -o /dev/null -w "%{http_code}" "http://172.31.0.3:7777/v2/"); [ "$CODE" = "200" ] || { echo "✗ Harbor /v2/ 预检不过 → $CODE"; exit 2; }; echo "Harbor 在线，robot 凭据有效（/v2/ 200）"' || exit 2
+
+        # 项目存在性：用 admin 凭据（Jenkins 凭据 harbor-admin-pass）在 controller 本地查，
+        # 只 WARN 不阻断 —— 和 iqe 两个 job 的做法一致（push/pull 才是硬门槛，robot 已验过）
+        P=$(curl -s --noproxy '*' -m 10 -u "${HARBOR_ADMIN}" -o /dev/null -w '%{http_code}' "http://${REG}/api/v2.0/projects/${HARBOR_PROJECT}")
+        if [ "$P" = "200" ]; then echo "Harbor 项目 ${HARBOR_PROJECT} 存在"
+        else echo "! Harbor 项目 ${HARBOR_PROJECT} 查询返回 $P（推不上去多半是它没建/没权限）"; fi
+
         echo "前置检查通过"
         '''
       }
