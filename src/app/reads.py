@@ -12,8 +12,10 @@
 - 报告缺失 = 构建已完成（非 building）且该构建全部采集批次中无 available 的 junit 快照；
 - notrun 不存在（D9）：矩阵只渲染有执行记录的格子。
 """
+import os
 import time
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from . import aggregation as agg
 
@@ -80,11 +82,17 @@ def batch_payload(backend, trigger_build_id):
         p = sum(1 for r in d_rows if agg.map_status(r["case_status"]) == "pass")
         f = sum(1 for r in d_rows if agg.map_status(r["case_status"]) == "fail")
         # 报告缺失判定：构建完成 + 全部采集批次无 available junit 快照
-        has_junit = False
+        # 同时看有没有 console 快照（Job 级日志按钮的显隐依据）
+        has_junit = has_console = False
         for fr in backend.fetch_runs_for_build(d["build_id"]):
             snaps = backend.source_snapshots(fr["fetch_run_id"], source_kind="junit")
             if any(s["availability_state"] == "available" for s in snaps):
                 has_junit = True
+            if any(s["availability_state"] == "available"
+                   for s in backend.source_snapshots(fr["fetch_run_id"],
+                                                     source_kind="console")):
+                has_console = True
+            if has_junit and has_console:
                 break
         status = _status_of_build(d)
         # Job 异常：存在 completed 的 JOB 级分析（Agent 判定环境/执行异常）
@@ -98,6 +106,7 @@ def batch_payload(backend, trigger_build_id):
                 "os_list": sorted({r["os_name"] for r in d_rows if r["os_name"]}),
                 "asics": sorted({r["asic_name"] for r in d_rows if r["asic_name"]}),
                 "abnormal": abnormal,
+                "console_available": has_console,
                 "missing_report": (status != "RUNNING" and not has_junit)}
         job_cards.append(card)
         if card["missing_report"]:
@@ -179,6 +188,8 @@ def cell_modal(backend, build_id, suite, case, asic):
         if out else None
     return {"suite": suite, "case": case, "asic": asic, "build_id": build_id,
             "execs": out,
+            "evidence": evidence_tags(backend, out[-1]["case_execution_id"],
+                                      analysis) if out else [],
             "analysis": analysis and {"summary": analysis.get("summary"),
                                       "stage": analysis.get("failure_stage"),
                                       "next_action": analysis.get("next_action")}}
@@ -471,4 +482,134 @@ def case_detail(backend, case_execution_id):
     analysis = backend.latest_analysis_for_case(case_execution_id)
     review = backend.latest_review_for_case(case_execution_id)
     # 审查历史（全部，倒序）——访问层未暴露列表方法，经 dashboard 行拿 review 字段 + 说明
-    return {"execution": e, "analysis": analysis, "review": review}
+    return {"execution": e, "analysis": analysis, "review": review,
+            "evidence": evidence_tags(backend, e.get("case_execution_id"),
+                                      analysis)}
+
+
+# ---- 证据与 Job 级日志（console / artifact 源快照 + 保留对象） ----
+
+BLOB_SCHEME = "file://"
+LOG_LINE_CAP = 400          # 抽屉只渲染前 N 行，超出标"已截断"
+# 只认我方保留对象目录（与 scripts/seed_full.py 的 DEMO_BLOB_DIR 同一环境变量）；
+# 库里 blob_uri 若是别的绝对路径 / Jenkins 活链接，一律不读（上游禁止 blob_uri 当活链接）
+BLOB_ROOT = (Path(__file__).resolve().parents[2] /
+             os.environ.get("DEMO_BLOB_DIR", "var/demo-blobs")).resolve()
+
+
+def read_blob(uri, cap=LOG_LINE_CAP):
+    """读保留对象正文；只接受 BLOB_ROOT 之下的 file:// URI。
+
+    返回 (行列表, 是否还有更多行)；读不到返回 (None, False)。
+    """
+    if not uri or not uri.startswith(BLOB_SCHEME):
+        return None, False
+    try:
+        p = Path(uri[len(BLOB_SCHEME):]).resolve()
+    except (OSError, ValueError):
+        return None, False
+    if not p.is_file() or BLOB_ROOT not in p.parents:
+        return None, False
+    try:
+        lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return None, False
+    return lines[:cap], len(lines) > cap
+
+
+def _line_level(text):
+    """按行前缀判级别（显示层的事，不写进库）。"""
+    t = text.strip()
+    if t.startswith("ERROR") or t.startswith("E   "):
+        return "err"
+    if t.startswith("WARN") or "abort" in t.lower() or "not archived" in t.lower():
+        return "warn"
+    return "info"
+
+
+def console_snapshot_for_build(backend, build_id):
+    """该 build 的 console 源快照（取第一个 available 的采集批次）。"""
+    for fr in backend.fetch_runs_for_build(build_id):
+        for s in backend.source_snapshots(fr["fetch_run_id"], source_kind="console"):
+            if s["availability_state"] == "available":
+                return s
+    return None
+
+
+def job_log(backend, build_id):
+    """Job 级 Jenkins 控制台日志：console 快照 + 保留对象正文。
+
+    返回 {"title","sub","lines":[{n,text,level}],"source_path","availability",
+          "truncated"}；没有 console 快照时返回 None（UI 因此不渲染按钮）。
+    """
+    b = backend.build_by_id(build_id)
+    if not b:
+        return None
+    snap = console_snapshot_for_build(backend, build_id)
+    if not snap:
+        return None
+    lines, more = read_blob(snap.get("blob_uri"))
+    if lines is None:
+        # 快照在但保留对象读不到：如实说明，不猜内容
+        return {"title": "Jenkins 日志 · %s #%d" % (b["job_full_name"],
+                                                    b["build_number"]),
+                "sub": "保留对象不可读（blob_uri 缺失或文件不存在）",
+                "lines": [], "source_path": snap["source_path"],
+                "availability": "unknown", "truncated": False,
+                "snapshot_id": snap["source_snapshot_id"]}
+    return {"title": "Jenkins 日志 · %s #%d" % (b["job_full_name"], b["build_number"]),
+            "sub": "来源 Jenkins 控制台日志（保留对象）",
+            "lines": [{"n": i + 1, "text": t, "level": _line_level(t)}
+                      for i, t in enumerate(lines)],
+            "source_path": snap["source_path"],
+            "availability": snap["availability_state"],
+            "truncated": bool(more or snap.get("is_truncated")),
+            "snapshot_id": snap["source_snapshot_id"]}
+
+
+def _evidence_label(kind, path):
+    """标签显示名：数据驱动（有快照才显示），但显示名与上游 artifact 习惯对齐。
+    path 本身保留在 title 里，便于对账真实 source_path。"""
+    if kind == "junit_report":
+        return "junit.xml"
+    if kind == "console_log":
+        return "consoleText"
+    return (path or "").rsplit("/", 1)[-1]
+
+
+def evidence_tags(backend, case_execution_id, analysis=None):
+    """用例/格子的证据标签：由真实源快照与分析引用推导，不硬编码文件名。
+
+    junit 标签来自该 build 的 junit 快照可用性；artifact 标签来自分析引用的
+    evidence_refs（其 source_snapshot_id 由灌数时写入的 artifact 快照）。
+    """
+    out = []
+    seen = set()
+    for ref in ((analysis or {}).get("evidence_refs") or []):
+        path = ref.get("path")
+        if not path:
+            continue
+        key = path
+        if key in seen:
+            continue
+        seen.add(key)
+        kind = ref.get("type") or "artifact"
+        out.append({"path": path, "kind": kind,
+                    "label": _evidence_label(kind, path),
+                    "availability": ref.get("availability") or "unknown"})
+    if not any(t["kind"] == "junit_report" for t in out):
+        bid = backend.case_execution_build_id(case_execution_id)
+        state = "unknown"
+        if bid is not None:
+            for fr in backend.fetch_runs_for_build(bid):
+                snaps = backend.source_snapshots(fr["fetch_run_id"],
+                                                 source_kind="junit")
+                if any(s["availability_state"] == "available" for s in snaps):
+                    state = "available"
+                    break
+                if any(s["availability_state"] == "missing" for s in snaps):
+                    state = "missing"
+        out.insert(0, {"path": "testReport/api/json", "kind": "junit_report",
+                       "label": "junit.xml", "availability": state})
+    return out
+

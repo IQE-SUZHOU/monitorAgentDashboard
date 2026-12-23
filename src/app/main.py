@@ -399,6 +399,17 @@ def api_log(request: Request, case_execution_id: int):
             "stdout_excerpt": e["stdout_excerpt"], "stderr_excerpt": e["stderr_excerpt"]}
 
 
+@app.get("/api/job-log")
+def api_job_log(request: Request, build_id: int):
+    """Job 级 Jenkins 控制台日志（console 源快照 + 保留对象正文）。"""
+    if _me(request) is None:
+        return JSONResponse({"error": "未登录"}, status_code=401)
+    p = reads.job_log(backend, build_id)
+    if not p:
+        return JSONResponse({"error": "该 build 无 console 快照"}, status_code=404)
+    return p
+
+
 # ---- JSON：人工审查 ----
 
 class ReviewBody(BaseModel):

@@ -280,7 +280,11 @@ DICT = {
     "上次结果": "previous result",
     "构建来源": "build source",
     "平台 / OS": "platform / OS",
-    "采集自 Jenkins testReport / consoleText": "collected from Jenkins testReport / consoleText",
+    "采集自 Jenkins testReport / 控制台日志（保留对象）":
+        "collected from Jenkins testReport / console log (retained object)",
+    "Jenkins 日志": "Jenkins log",
+    "可用性": "availability",
+    "未归档": "not archived",
     "审查": "review",
     "人工确认通过": "manual confirm pass",
     "人工确认不通过": "manual confirm fail",
