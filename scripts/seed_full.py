@@ -32,9 +32,24 @@
 
 用法：.venv/bin/python scripts/seed_full.py [--force]
 注意：与 seed_demo.py 共用同一 Jenkins 实例 URL，--force 会互相替换。
+
+证据与日志（2026-12-23 起）：
+- 每个下游 build 一条 `console` 源快照（Jenkins 控制台日志），正文写成**我方保留的
+  不可变对象**，`blob_uri` 指向它 + `retained_bytes/original_bytes`（自己写的对象，
+  所以两个值都是已知的）；`http_status_code=NULL`（没有真 HTTP 响应，不伪造 200）；
+  正文不进 `payload_json`（上游明令日志不得塞进 JSON）。
+- 有失败执行的 (build×asic) 采集批次各两条 `artifact` 快照（logs/dmesg.txt、
+  logs/rocm-smi.txt），同样落保留对象。
+- 保留对象目录由 `DEMO_BLOB_DIR` 指定（默认 `var/demo-blobs`，已 gitignore）；
+  `--force` 会连目录一起清掉。
+- **口径待定**：`source_path` 用 `consoleText` 与 `artifact/logs/…` 是我方先行约定，
+  上游四份文档全文没有 dmesg / rocm-smi / consoleText 字样，未与采集侧对齐前不升级为契约。
 """
 import hashlib
+import os
+import pathlib
 import random
+import shutil
 import sys
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -47,6 +62,132 @@ from src.access.config import DATABASE_URL
 
 URL = "http://jenkins-demo.local"
 NS = uuid.UUID("12345678-1234-5678-1234-567812345678")
+
+# ---- 证据与日志的保留对象（演示 blob）----
+# 与 src/app/reads.py 的 BLOB_ROOT 同一锚点（仓库根 + DEMO_BLOB_DIR），
+# 避免"在别的目录跑 seed → 服务端读不到保留对象"。
+BLOB_DIR = (pathlib.Path(__file__).resolve().parents[1] /
+            os.environ.get("DEMO_BLOB_DIR", "var/demo-blobs")).resolve()
+CONSOLE_PATH = "consoleText"                       # 我方先行口径（上游未定名）
+ARTIFACT_PATHS = ("logs/dmesg.txt", "logs/rocm-smi.txt")
+
+
+def blob_rel_job(job, number, rel):
+    return "builds/%s/%d/%s" % (job, number, rel.replace("/", "_"))
+
+
+def write_blob(rel, text):
+    """写一个不可变保留对象，返回 (blob_uri, 字节数)。自己写的对象，
+    所以 original/retained 字节数都是已知事实（不是估计值）。"""
+    p = BLOB_DIR / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    data = text.encode("utf-8")
+    p.write_bytes(data)
+    return "file://" + str(p.resolve()), len(data)
+
+
+def clean_blobs():
+    if BLOB_DIR.is_dir():
+        shutil.rmtree(BLOB_DIR)
+        return True
+    return False
+
+
+def dmesg_text(asic, asic_lines, os_name):
+    """节点侧 dmesg 摘录（演示保留对象）。"""
+    base = ("[    0.000000] Linux amdgpu 6.13-demo (dkms)\n"
+            "[    4.218004] amdgpu: module loaded, kfd topology verified\n"
+            "[    6.102117] [drm] GPU 0: %s  VRAM ECC enabled  OS %s\n"
+            % (asic, os_name))
+    tail = ""
+    if asic_lines:
+        n = len(asic_lines)
+        tail = ("[   88.120004] amdgpu: ring gfx_0.0.0 timeout after 120s (%d failing workload)\n"
+                "[   88.121002] amdgpu: GPU reset begin\n"
+                "[   88.902114] amdgpu: GPU reset succeeded, continuing\n" % n)
+    return base + tail
+
+
+def rocm_smi_text(asic, asic_lines):
+    """节点侧 rocm-smi 摘录（演示保留对象）。"""
+    rows = ["================ ROCm SMI Monitor ================",
+            "Device  VRAM%   Temp(C)  Power(W)  Busy%",
+            "0       %d      71       268       %d" % (98 if asic_lines else 12,
+                                                        96 if asic_lines else 3)]
+    if asic_lines:
+        rows.append("Processes: %d compute(s) holding VRAM on device 0 (%s)"
+                    % (len(asic_lines), asic))
+    rows.append("==============================================")
+    return "\n".join(rows) + "\n"
+
+
+def console_text(info, marks):
+    """该 build 的 Jenkins 控制台日志正文（演示保留对象）。
+
+    marks：由采集编排回填的事实列表（失败用例 / 报告缺失 asic / Job 异常 / 运行中）。
+    返回 (正文文本, {case: (line_start, line_end)}) —— 行号是正文里的真实行号，
+    供 evidence_refs 的 line_start/line_end 使用。
+    """
+    job, number = info["job"], info["number"]
+    asics, os_name = info["asics"], info["os"]
+    lines = ['Started by upstream project "rsl-daily-trigger" build #%d' % info["trig"],
+             "Running on %s in /var/lib/jenkins/workspace/%s" % (info["sku"], job),
+             "[Pipeline] stage (Checkout)",
+             "Checking out Revision %s (refs/remotes/origin/%s)" % (info["commit"],
+                                                                    info["branch"]),
+             "[Pipeline] stage (Environment Setup)",
+             "GPU: %s  SKU: %s  OS: %s" % (", ".join(asics), info["sku"], os_name)]
+    error_lines = {}
+
+    env = next((m for m in marks if m["kind"] in ("env", "abort")), None)
+    if env:
+        start = len(lines) + 1          # 正文里的真实行号（1-based）
+        lines += ["ERROR: " + env["reason"],
+                  "ERROR: environment preparation failed before any test started",
+                  "No JUnit report archived — job-level failure, not a testcase failure.",
+                  "Finished: " + ("ABORTED" if env["kind"] == "abort" else "FAILURE")]
+        error_lines["__job__"] = (start, start + 2)
+        return "\n".join(lines) + "\n", error_lines
+
+    running = any(m["kind"] == "running" for m in marks)
+    missing = [m["asic"] for m in marks if m["kind"] == "missing"]
+    fails = [m for m in marks if m["kind"] == "fail"]
+
+    for asic in asics:
+        if asic in missing and not any(m["asic"] == asic for m in fails):
+            lines += ["[Pipeline] stage (Test: %s)" % asic,
+                      "WARN: testReport not archived for %s — collection finished "
+                      "without JUnit results" % asic]
+            continue
+        mine = [m for m in fails if m["asic"] == asic]
+        passed = next((m["passed"] for m in marks
+                       if m["kind"] == "asic_done" and m["asic"] == asic), 0)
+        lines += ["[Pipeline] stage (Test: %s)" % asic,
+                  "Test plan: pipeline/plans/sc-lab/staging-daily-test/%s.yaml"
+                  % (asic.lower() + "-nps1"),
+                  "pytest -q plans/%s --junitxml=results/junit.xml" % asic.lower(),
+                  "collected %d items" % (14 + (len(job) + len(asic)) % 5)]
+        if mine:
+            lines.append("...  %d passed, %d failed in %ds"
+                         % (passed, len(mine), 600 + (len(job) * 7 + len(asic) * 11) % 500))
+            for m in mine:
+                lines.append("E   " + m["err"])
+                error_lines.setdefault(m["case"], (len(lines), len(lines) + 1))
+                lines.append('E   at phase "%s": see archived dmesg / junit for the '
+                             'first failing assertion' % m["stage"])
+            lines.append("JUnit report written: results/junit.xml (%d failure%s)"
+                         % (len(mine), "s" if len(mine) > 1 else ""))
+        else:
+            lines.append("...  %d passed in %ds" % (passed, 500 + (len(asic) * 23) % 400))
+            lines.append("JUnit report written: results/junit.xml (0 failures)")
+    if running:
+        lines.append("WARN: (build still running — log tail at collection time)")
+        return "\n".join(lines) + "\n", error_lines
+    lines.append("Archiving artifacts: results/**, " +
+                 ", ".join("results/" + p for p in ARTIFACT_PATHS))
+    lines.append("Finished: " + (info["status"] or "SUCCESS"))
+    return "\n".join(lines) + "\n", error_lines
+
 
 TODAY = datetime.now(timezone.utc).date()
 DAYS = [TODAY - timedelta(days=i) for i in range(13, -1, -1)]  # 13=今天
@@ -303,7 +444,18 @@ def seed(conn):
     job_analyses = []       # 待插入的 JOB 分析
     incident_fail_ids = []  # 失败簇日的失败执行 id（供审查抽样）
     featured_ids = {}       # featured 关键执行 id
-    stats = {"builds": 0, "execs": 0, "fetch": 0}
+    stats = {"builds": 0, "execs": 0, "fetch": 0, "console": 0, "artifacts": 0,
+             "blob_bytes": 0}
+
+    # 证据/日志：build 元信息、每 build 的采集事实、console 快照与保留对象行号
+    build_info = {}         # build_id → {job, number, branch, commit, biz, trig,
+                            #                    status, asics, os, sku}
+    build_marks = {}        # build_id → [采集事实]（fail / missing / env / abort / running / asic_done）
+    first_fetch = {}        # build_id → 第一个 fetch_key（console 快照挂在这条采集批次上）
+    console_snap = {}       # build_id → console 快照 id
+    console_lines = {}      # build_id → {case: (line_start, line_end)}
+    artifact_snap = {}      # build_id → [{path, source_snapshot_id, blob_uri, availability}]
+    snap_ids = []           # 临时统计
 
     def add_fetch(build_id, key, state, started, finished):
         conn.execute(insert(fruns).values(
@@ -311,14 +463,61 @@ def seed(conn):
             request_sha256=hashlib.sha256(key.encode()).hexdigest(),
             collector_version="0.1.0", started_at=started, finished_at=finished,
             fetch_state=state))
+        first_fetch.setdefault(build_id, key)
         stats["fetch"] += 1
 
-    def add_snapshot(fetch_key, kind, path, state, http, payload=None):
-        return conn.execute(insert(snaps).values(
+    def add_snapshot(fetch_key, kind, path, state, http, payload=None,
+                     blob_uri=None, nbytes=None, truncated=0):
+        row = conn.execute(insert(snaps).values(
             fetch_run_id=uuid.uuid5(NS, fetch_key), source_kind=kind,
             source_path=path, captured_at=t0, http_status_code=http,
-            availability_state=state, payload_json=payload or {}
+            availability_state=state, payload_json=payload or {},
+            # 保留对象是我方自己写的，original/retained 字节数为已知事实；
+            # 没有真 HTTP 响应时 http_status_code 保持 NULL（不伪造 200）
+            original_bytes=nbytes, retained_bytes=nbytes, is_truncated=truncated,
+            blob_uri=blob_uri
         ).returning(snaps.c.source_snapshot_id)).scalar_one()
+        snap_ids.append(row)
+        return row
+
+    def finalize_console(build_id):
+        """每个下游 build 一条 console 快照（正文落保留对象，不进 payload_json）。"""
+        if build_id in console_snap or build_id not in first_fetch:
+            return
+        info = build_info[build_id]
+        marks = build_marks.get(build_id) or []
+        text, line_index = console_text(info, marks)
+        uri, n = write_blob(blob_rel_job(info["job"], info["number"], CONSOLE_PATH),
+                            text)
+        sid = add_snapshot(first_fetch[build_id], "console", CONSOLE_PATH,
+                           "available", None, {"lines": text.count("\n")},
+                           blob_uri=uri, nbytes=n)
+        console_snap[build_id] = sid
+        console_lines[build_id] = line_index
+        stats["console"] += 1
+        stats["blob_bytes"] += n
+
+    def emit_artifacts(build_id, fetch_key, asic, os_name, fails):
+        """有失败执行的 (build×asic)：两条 artifact 快照 + 保留对象。"""
+        if build_id in artifact_snap:
+            return
+        refs = []
+        for rel in ARTIFACT_PATHS:
+            body = (dmesg_text(asic, fails, os_name) if rel.endswith("dmesg.txt")
+                    else rocm_smi_text(asic, fails))
+            uri, n = write_blob(blob_rel_job(build_info[build_id]["job"],
+                                             build_info[build_id]["number"], rel),
+                                body)
+            refs.append({"path": rel, "availability": "available",
+                         "source_snapshot_id": add_snapshot(
+                             fetch_key, "artifact", "artifact/" + rel, "available",
+                             None, {"asic": asic}, blob_uri=uri, nbytes=n),
+                         "blob_uri": uri})
+        artifact_snap[build_id] = refs
+        stats["artifacts"] += len(refs)
+        stats["blob_bytes"] += sum(
+            len(pathlib.Path(r["blob_uri"][len("file://"):]).read_bytes())
+            for r in refs)
 
     def add_env(fetch_key, asic, os_name):
         conn.execute(insert(envs).values(
@@ -340,7 +539,8 @@ def seed(conn):
     def add_case_analysis(eid, bid, case, created_at):
         arch = archetype_for(case)
         analyses.append({
-            "case_execution_id": eid, "build_id": bid, "category": arch[1],
+            "case_execution_id": eid, "build_id": bid, "case": case,
+            "category": arch[1],
             "summary": arch[2], "stage": arch[3], "basis": arch[4],
             "next": arch[5], "missing": arch[6], "created_at": created_at})
 
@@ -353,19 +553,35 @@ def seed(conn):
         snap = add_snapshot(fetch_key, "junit", "testReport/api/json",
                             "available", 200, {"suites": len(SUITES)})
         ids, row = [], 0
+        marks = build_marks.setdefault(build_id, [])
+        passed = 0
         for suite, case, status, second in results:
             started = build_started + timedelta(minutes=8 + row)
             dur = 600 + (len(case) * 37 + row * 53) % 900
             err = archetype_for(case)[0] if status == "FAILED" else None
             eid = add_exec(snap, row, suite, case, status, dur, started, err)
             ids.append((case, status, eid))
+            if status == "FAILED":
+                marks.append({"kind": "fail", "asic": asic, "case": case,
+                              "err": err, "stage": archetype_for(case)[3]})
+            else:
+                passed += 1
             row += 1
             if second:
                 started2 = started + timedelta(hours=1)
                 err2 = archetype_for(case)[0] if second == "FAILED" else None
                 eid2 = add_exec(snap, row, suite, case, second, dur, started2, err2)
                 ids.append((case, second, eid2))
+                if second == "FAILED":
+                    marks.append({"kind": "fail", "asic": asic, "case": case,
+                                  "err": err2, "stage": archetype_for(case)[3]})
+                else:
+                    passed += 1
                 row += 1
+        marks.append({"kind": "asic_done", "asic": asic, "passed": passed})
+        fails_here = [m for m in marks if m["kind"] == "fail" and m["asic"] == asic]
+        if fails_here:
+            emit_artifacts(build_id, fetch_key, asic, os_name, fails_here)
         return ids
 
     def emit_missing(build_id, build_started, asic, os_name, key_prefix):
@@ -376,6 +592,7 @@ def seed(conn):
         add_env(fetch_key, asic, os_name)
         add_snapshot(fetch_key, "junit", "testReport/api/json", "missing", 404,
                      {"error": "JUnit report not archived"})
+        build_marks.setdefault(build_id, []).append({"kind": "missing", "asic": asic})
 
     def emit_job_failure(build_id, build_started, reason, key_prefix, stage,
                          next_action):
@@ -385,6 +602,8 @@ def seed(conn):
                   build_started + timedelta(minutes=2))
         add_snapshot(fetch_key, "metadata", "api/json", "available", 200,
                      {"result": "FAILURE"})
+        build_marks.setdefault(build_id, []).append(
+            {"kind": "abort" if stage == "构建超时" else "env", "reason": reason})
         job_analyses.append({
             "build_id": build_id, "summary": reason, "failure_stage": stage,
             "next_action": next_action,
@@ -398,6 +617,7 @@ def seed(conn):
         add_env(fetch_key, asic, os_name)
         snap = add_snapshot(fetch_key, "junit", "testReport/api/json",
                             "available", 200, {"tail": True})
+        build_marks.setdefault(build_id, []).append({"kind": "running", "asic": asic})
         for row, (suite, case) in enumerate(ALL_CASES):
             started = build_started + timedelta(minutes=8 + row)
             add_exec(snap, row, suite, case, "RUNNING", None, started)
@@ -447,14 +667,22 @@ def seed(conn):
             stats["builds"] += 1
             bstart = started + timedelta(minutes=5)
             kp = "full:%d:%s" % (p["idx"], jname)
+            build_info[bid] = {"job": jname, "number": base + p["idx"],
+                               "branch": KB, "commit": KC, "biz": KO,
+                               "trig": p["trig_number"],
+                               "status": None if status == "RUNNING" else status,
+                               "asics": asics, "os": os_name,
+                               "sku": SKU.get(asics[0], jname)}
 
             if jname == "sr-iov-rocm":
                 emit_job_failure(bid, bstart, ENV_REASONS[0], kp, "环境准备",
                                  "检查节点 GPU 直通状态后重新触发。")
+                finalize_console(bid)
                 continue
             if jname == "dockers-rocm":
                 for asic in asics:
                     emit_running(bid, bstart, asic, os_name, kp)
+                finalize_console(bid)
                 continue
 
             # 完成态 build：逐 asic 编排
@@ -488,6 +716,7 @@ def seed(conn):
                             featured_ids.setdefault("hip", []).append(eid)
                         else:
                             featured_ids[case] = eid
+            finalize_console(bid)
 
     # ---- 主循环 ----
     for p in plans:
@@ -555,6 +784,12 @@ def seed(conn):
                 raw_json={"_class": "hudson.model.cause.UpstreamCause"}))
             stats["builds"] += 1
             kp = "full:%d:%s" % (p["idx"], jname)
+            build_info[bid] = {"job": jname, "number": bnumber, "branch": branch,
+                               "commit": p["commit"], "biz": p["biz"],
+                               "trig": p["trig_number"],
+                               "status": None if status == "RUNNING" else status,
+                               "asics": asics, "os": os_name,
+                               "sku": SKU.get(asics[0], jname)}
 
             if status in ("FAILURE", "ABORTED"):
                 if status == "ABORTED":
@@ -563,10 +798,12 @@ def seed(conn):
                 else:
                     emit_job_failure(bid, bstart, reason, kp, "环境准备",
                                      "检查节点环境与测试机可达性后重新触发。")
+                finalize_console(bid)
                 continue
             if status == "RUNNING":
                 for asic in asics:
                     emit_running(bid, bstart, asic, os_name, kp)
+                finalize_console(bid)
                 continue
 
             # SUCCESS/UNSTABLE：逐 asic 采集
@@ -594,32 +831,62 @@ def seed(conn):
                         if incident:
                             incident_fail_ids.append(eid)
             if any_fail:
+                build_info[bid]["status"] = "UNSTABLE"
                 conn.execute(builds.update().where(
                     builds.c.build_id == bid).values(build_result="UNSTABLE"))
+            finalize_console(bid)
 
     # ---- 批量插入分析 ----
+    # evidence_refs 按上游形态写：优先引用已存在的 source_snapshot_id / blob_uri，
+    # 行号取 console 正文里的真实行号（不是前端数组下标）。
     for a in analyses:
+        eid = a["case_execution_id"]
+        bid = a["build_id"]
+        snap_id = conn.execute(select(exe.c.source_snapshot_id).where(
+            exe.c.case_execution_id == eid)).scalar_one()
+        refs = [{"type": "junit_report", "path": "testReport/api/json",
+                 "source_snapshot_id": snap_id, "availability": "available"}]
+        if bid in console_snap:
+            r = {"type": "console_log", "path": CONSOLE_PATH,
+                 "source_snapshot_id": console_snap[bid], "availability": "available"}
+            span = console_lines.get(bid, {}).get(a["case"])
+            if span:
+                r["line_start"], r["line_end"] = span
+            refs.append(r)
+        for ar in artifact_snap.get(bid, []):
+            refs.append({"type": "artifact", "path": ar["path"],
+                         "source_snapshot_id": ar["source_snapshot_id"],
+                         "blob_uri": ar["blob_uri"],
+                         "availability": ar["availability"]})
         conn.execute(insert(ana).values(
             agent_analysis_scope="TESTCASE",
-            case_execution_id=a["case_execution_id"], build_id=None,
+            case_execution_id=eid, build_id=None,
             analysis_version=1, analysis_status="completed",
             created_at=a["created_at"],
             finished_at=a["created_at"] + timedelta(seconds=12),
             analyzer_version=ANALYZER, category_id=cat_id.get(a["category"]),
             summary=a["summary"], failure_stage=a["stage"],
             reasoning_basis=a["basis"], next_action=a["next"],
-            evidence_refs=[{"type": "case_log",
-                            "excerpt": "see junit / console log",
-                            "availability": "available"}],
+            evidence_refs=refs,
             missing_evidence=a["missing"]))
     for ja in job_analyses:
+        bid = ja["build_id"]
+        refs = []
+        if bid in console_snap:
+            span = console_lines.get(bid, {}).get("__job__")
+            r = {"type": "console_log", "path": CONSOLE_PATH,
+                 "source_snapshot_id": console_snap[bid], "availability": "available",
+                 "excerpt": ja["summary"]}
+            if span:
+                r["line_start"], r["line_end"] = span
+            refs.append(r)
         conn.execute(insert(ana).values(
-            agent_analysis_scope="JOB", build_id=ja["build_id"],
+            agent_analysis_scope="JOB", build_id=bid,
             analysis_version=1, analysis_status="completed",
             created_at=ja["created_at"], finished_at=ja["finished_at"],
             analyzer_version=ANALYZER, category_id=cat_id.get("环境问题"),
             summary=ja["summary"], failure_stage=ja["failure_stage"],
-            next_action=ja["next_action"], evidence_refs=[]))
+            next_action=ja["next_action"], evidence_refs=refs))
 
     # ---- 人工审查（~10 条，append-only 语义）----
     now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
@@ -675,11 +942,15 @@ def main():
         if existed and not force:
             print("完整演示数据已存在。如需重建加 --force。")
             return
+        if existed:
+            clean_blobs()      # 保留对象与库内快照一起重建，避免留下孤儿文件
         info = seed(conn)
     print("完整演示数据已灌入：Trigger %d 个 / 下游 build %d / fetch_run %d / 执行 %d"
           % (info["plans"], info["builds"], info["fetch"], info["execs"]))
     print("TESTCASE 分析 %d 条，JOB 级分析 %d 条，人工审查 %d 条。"
           % (info["analyses"], info["job_analyses"], info["reviews"]))
+    print("console 快照 %d 条，artifact 证据快照 %d 条；保留对象目录 %s（%.1f KB）"
+          % (info["console"], info["artifacts"], BLOB_DIR, info["blob_bytes"] / 1024))
     with engine.connect() as conn:
         bb, jj = T("jenkins_builds"), T("jenkins_jobs")
         row = conn.execute(select(bb.c.build_id, bb.c.build_number).select_from(

@@ -16,6 +16,9 @@ deploy/.last_build
 # 日志与临时文件
 *.log
 
+# 演示数据落地的保留对象（console / artifact 正文，不入库）
+var/
+
 # 编辑器 / 系统
 .vscode/
 .idea/
