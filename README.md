@@ -18,10 +18,14 @@ Currently at internal development stage. **No open-source license is granted**
   platform
 - **Batch overview / test matrix / issue summary**: downstream job progress,
   case × platform matrix (with whole-cell manual review shortcuts), failure
-  and job-anomaly summaries
+  and job-anomaly summaries; job cards and job-anomaly cards can open the
+  **job-level Jenkins console log** in a right-side drawer (numbered lines,
+  served from `console` source snapshots)
 - **Failure detail**: execution info, raw error, log excerpt, AI analysis,
   manual review (waive / confirm / revert, append-only; revert = append a null
-  review record)
+  review record); evidence tags (junit / consoleText / dmesg.txt / rocm-smi.txt)
+  are generated from real source snapshots and analysis references —
+  **no snapshot, no tag**
 - **Users & permissions**: user/group management, `review` / `manage_users`
   permissions
 - **zh/en switching**: cookie-based, all UI labels translated (data narratives
@@ -79,11 +83,12 @@ volume): `./deploy/stop-db.sh --purge`.
 | `STORAGE_BACKEND` | `direct` | `direct` = SQLAlchemy direct; `api` = upstream StorageAPI |
 | `DATABASE_URL` | `postgresql://monitoragent:monitoragent@127.0.0.1:5432/monitoragent` | local Docker PG dev default |
 | `TRIGGER_JOB_NAMES` | empty | comma-separated trigger job names; preferred over this list when the `trigger_run_id` field is available |
+| `DEMO_BLOB_DIR` | `var/demo-blobs` | demo retained-object directory (console / artifact bodies written by the seeder, read back by the app; not tracked in git) |
 
 ## Self-check
 
 ```bash
-.venv/bin/python scripts/check_storage.py   # 17 checks: write → view effective result → read path → cleanup
+.venv/bin/python scripts/check_storage.py   # 18 checks: write → view effective result → read path → evidence snapshots → cleanup
 
 # Route/contract smoke (needs the server running and seeded demo data):
 # auth, every page route, JSON API status codes, zh/en rendering, frontend

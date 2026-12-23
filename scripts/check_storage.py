@@ -16,6 +16,7 @@ from src.access.config import DATABASE_URL
 
 NOW = datetime(2026, 12, 21, 2, 0, tzinfo=timezone.utc)
 MARK = "__smoke__"  # 所有临时数据带此标记，便于清理
+SMOKE_RUN_IDS = ["11111111-2222-3333-4444-555555555555"]  # 临时采集批次（含 junit/console 快照）
 
 
 def main():
@@ -37,7 +38,7 @@ def main():
         conn.execute(delete(ana).where(ana.c.analyzer_version == "smoke"))
         conn.execute(delete(exe).where(exe.c.source_execution_id.like("smoke-check%")))
         conn.execute(delete(envs).where(envs.c.asic_name == MARK))
-        conn.execute(delete(snaps).where(snaps.c.source_path == "smoke-check"))
+        conn.execute(delete(snaps).where(snaps.c.fetch_run_id.in_(SMOKE_RUN_IDS)))
         conn.execute(delete(runs).where(runs.c.request_key.like("smoke-check%")))
         conn.execute(delete(causes).where(causes.c.upstream_job_full_name == MARK + "-trigger"))
         # 先删下游（trigger_run_id 引用 Trigger），再删 Trigger 本身
@@ -91,6 +92,13 @@ def main():
             source_kind="junit", source_path="smoke-check", captured_at=NOW,
             http_status_code=200, availability_state="available",
             payload_json={}))
+        # 证据/日志类快照：正文不落 payload_json，走 blob_uri + 保留字节数
+        conn.execute(insert(snaps).values(
+            fetch_run_id="11111111-2222-3333-4444-555555555555",
+            source_kind="console", source_path="consoleText", captured_at=NOW,
+            http_status_code=None, availability_state="available",
+            payload_json={"lines": 2}, blob_uri="file:///tmp/smoke-console.txt",
+            original_bytes=24, retained_bytes=24, is_truncated=0))
         snap_id = conn.execute(select(snaps.c.source_snapshot_id).where(
             snaps.c.source_path == "smoke-check")).scalar_one()
         conn.execute(insert(envs).values(
@@ -164,6 +172,11 @@ def main():
     check("case_execution 原始行 case_status 未被覆盖", ce["case_status"] == "FAILED")
     snaps2 = backend.source_snapshots("11111111-2222-3333-4444-555555555555", source_kind="junit")
     check("source_snapshots 按 kind 过滤", len(snaps2) == 1)
+    cons = backend.source_snapshots("11111111-2222-3333-4444-555555555555",
+                                    source_kind="console")
+    check("console 快照可读回（blob_uri + 保留字节数，不伪造 http 状态）",
+          len(cons) == 1 and cons[0]["blob_uri"] == "file:///tmp/smoke-console.txt"
+          and cons[0]["retained_bytes"] == 24 and cons[0]["http_status_code"] is None)
 
     # ---------- 清理 ----------
     with engine.begin() as conn:
@@ -171,7 +184,7 @@ def main():
         conn.execute(delete(ana).where(ana.c.analyzer_version == "smoke"))
         conn.execute(delete(exe).where(exe.c.source_execution_id.like("smoke-check%")))
         conn.execute(delete(envs).where(envs.c.asic_name == MARK))
-        conn.execute(delete(snaps).where(snaps.c.source_path == "smoke-check"))
+        conn.execute(delete(snaps).where(snaps.c.fetch_run_id.in_(SMOKE_RUN_IDS)))
         conn.execute(delete(runs).where(runs.c.request_key.like("smoke-check%")))
         conn.execute(delete(causes).where(causes.c.upstream_job_full_name == MARK + "-trigger"))
         # 先删下游（trigger_run_id 引用 Trigger），再删 Trigger 本身

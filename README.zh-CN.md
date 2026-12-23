@@ -13,9 +13,11 @@ Monitoring Agent 测试看板：把 Jenkins 自动测试结果 → AI 分析 →
   （结论徽章 + Trigger 汇总表）、近 14 天失败热图（ASIC/OS 双维切换、今天蓝框、
   色阶分级）、点格子打开当日该平台失败清单抽屉
 - **批次概览 / 测试矩阵 / 异常汇总**：下游 Job 进度、用例×平台矩阵
-  （含整格人工审查快捷操作）、失败与 Job 异常汇总
+  （含整格人工审查快捷操作）、失败与 Job 异常汇总；Job 卡与 Job 异常卡可打开
+  **Job 级 Jenkins 控制台日志**（右侧抽屉，带行号；数据来自 `console` 源快照）
 - **失败详情**：执行信息、原始报错、日志摘录、AI 分析、人工审查（放行/确认/回退，
-  append-only，回退 = 追加空审查记录）
+  append-only，回退 = 追加空审查记录）；证据标签（junit / consoleText / dmesg.txt /
+  rocm-smi.txt）由真实源快照与分析引用生成，**没有快照就不显示**
 - **用户与权限**：用户/用户组管理，`review`（人工审查）/ `manage_users` 权限
 - **中英切换**：cookie 记忆，UI 标签全量翻译（数据叙述保持中文源语言）
 - **全局搜索**：用例 / 分支 / commit / 构建号
@@ -66,11 +68,12 @@ python3 -m venv .venv
 | `STORAGE_BACKEND` | `direct` | `direct` = SQLAlchemy 直连；`api` = 上游 StorageAPI |
 | `DATABASE_URL` | `postgresql://monitoragent:monitoragent@127.0.0.1:5432/monitoragent` | 本地 Docker PG 开发默认值 |
 | `TRIGGER_JOB_NAMES` | 空 | Trigger job 名清单（逗号分隔）；`trigger_run_id` 字段可用时优先用它识别 |
+| `DEMO_BLOB_DIR` | `var/demo-blobs` | 演示保留对象目录（console / artifact 正文落在这里，seed 与服务共用同一锚点；目录不入库） |
 
 ## 自检
 
 ```bash
-.venv/bin/python scripts/check_storage.py   # 17 项：写入→视图生效结果→读取链路→清理
+.venv/bin/python scripts/check_storage.py   # 18 项：写入→视图生效结果→读取链路→证据快照→清理
 
 # 全路由冒烟（需先起服务与演示数据）：鉴权 / 页面路由 / JSON 接口取值 /
 # 中英渲染 / 前端 id 契约 / 审查闭环；写库的审查记录收尾自动清理
@@ -87,6 +90,7 @@ src/
   app/     FastAPI 应用：路由、聚合口径、读取载荷、认证、i18n
   static/  CSS / JS
   templates/ Jinja2 模板
+var/       演示保留对象（console / artifact 正文；由 seed_full 生成，不入库）
 tests/     预留单元测试（自检见 scripts/check_storage.py 与 scripts/smoke_routes.py）
 ```
 

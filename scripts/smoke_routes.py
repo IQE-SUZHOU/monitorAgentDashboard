@@ -124,6 +124,10 @@ def main():
     code("未登录 审查写入", "POST", "/api/reviews", 401,
          {"case_execution_id": target["case_execution_id"],
           "reviewed_result": "PASS"})
+    downs = backend.downstream_builds(bid)
+    jbid = downs[0]["build_id"] if downs else None
+    if jbid is not None:
+        code("未登录 Job 日志", "GET", f"/api/job-log?build_id={jbid}", 401)
 
     # ---------- 2. 登录 ----------
     st, raw = c.post("/api/login", {"username": args.user,
@@ -171,6 +175,7 @@ def main():
                    f"&case={urllib.parse.quote(case_name)}&asic={asic}", 200)
     modal = json.loads(raw) if raw.startswith("{") else {}
     check("格子弹窗返回 execs 列表", bool(modal.get("execs")), raw[:120])
+    check("格子弹窗返回 evidence 字段", "evidence" in modal, raw[:120])
     code("格子弹窗 不存在的配置", "GET",
          f"/api/cell-modal?build_id={tbid}&suite={suite}&case=no-such&asic={asic}",
          404)
@@ -178,6 +183,16 @@ def main():
                    f"/api/log?case_execution_id={target['case_execution_id']}", 200)
     check("日志摘录带 stdout/stderr 字段",
           all(k in raw for k in ("stdout_excerpt", "stderr_excerpt")), raw[:120])
+    if jbid is not None:
+        st, raw = code("Job 日志", "GET", f"/api/job-log?build_id={jbid}", 200)
+        try:
+            js = json.loads(raw)
+            check("Job 日志返回带行号的正文行", bool(js.get("lines")) and
+                  all(k in js["lines"][0] for k in ("n", "text", "level")), raw[:120])
+            check("Job 日志行号从 1 开始", js["lines"][0]["n"] == 1, str(js)[:120])
+        except (json.JSONDecodeError, KeyError, IndexError):
+            check("Job 日志返回 JSON 与 lines", False, raw[:120])
+    code("Job 日志 不存在的 build", "GET", "/api/job-log?build_id=999999", 404)
     code("用户列表", "GET", "/api/admin/users", 200)
     branch = tb_sample.get("kernel_branch") or "all"
     day = tb_sample["started_at"].date().isoformat()
@@ -204,6 +219,7 @@ def main():
 
     # ---------- 6. 前端契约（JS 依赖的 id/class，不许改名） ----------
     _, page_index = c.get("/")
+    _, page_batch = c.get(f"/run/{bid}")
     _, page_matrix = c.get(f"/run/{bid}/matrix")
     _, page_case = c.get(
         f"/run/{tbid}/case/{urllib.parse.quote(suite)}"
@@ -223,6 +239,8 @@ def main():
         ("审查备注", page_case, 'id="rv-note"'),
         ("审查提示区", page_case, 'id="rv-msg"'),
         ("日志按钮", page_case, "log-btn"),
+        ("证据行（标签由数据驱动）", page_case, 'class="evi-row"'),
+        ("Job 日志按钮契约", page_batch, 'data-action="open-job-log"'),
         ("known_issues V1.1 展示位文案", page_case, "本期未接入"),
     ]
     for name, html, needle in contracts:
