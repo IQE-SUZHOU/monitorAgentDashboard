@@ -55,6 +55,18 @@ document.getElementById("lang-toggle")?.addEventListener("click", async () => {
   location.reload();
 });
 
+// 用户菜单：顶栏芯片点开下拉（用户管理 / 退出登录）；点外部或 Esc 关闭
+const userBox = document.getElementById("user-box");
+document.getElementById("user-chip")?.addEventListener("click", (ev) => {
+  ev.stopPropagation();
+  userBox?.classList.toggle("open");
+});
+document.addEventListener("click", (ev) => {
+  if (userBox?.classList.contains("open") && !userBox.contains(ev.target)) {
+    userBox.classList.remove("open");
+  }
+});
+
 // ---- 全局搜索（180ms 防抖 + 请求序号防竞态） ----
 const searchInput = document.getElementById("global-search");
 const searchBox = document.getElementById("search-results");
@@ -299,4 +311,261 @@ document.addEventListener("click", async (ev) => {
     </div>`;
   }
   root.querySelector(".drawer-body").innerHTML = html;
+});
+
+// ---- 批次页：下游 Job 展开/收起（>12 个默认折叠） ----
+JS_DICT["展开全部"] = "expand all";
+JS_DICT["收起"] = "collapse";
+document.addEventListener("click", (ev) => {
+  const btn = ev.target.closest('[data-action="fanout-toggle"]');
+  if (!btn) return;
+  const extra = btn.closest(".fanout-main")?.querySelector(".fanout-extra");
+  if (!extra) return;
+  const nowHidden = extra.classList.toggle("hidden");
+  const total = extra.querySelectorAll(".job-card").length +
+    btn.closest(".fanout-main").querySelectorAll(".fanout-jobs:first-of-type .job-card").length;
+  btn.textContent = (nowHidden ? jt("展开全部") + " " + total : jt("收起"));
+});
+
+// ---- 矩阵页：搜索过滤 + 套件展开/收起 + 展开/收起全部 ----
+function mxToggleSuite(sr, open) {
+  sr.querySelector(".caret")?.classList.toggle("open", open);
+  let el = sr.nextElementSibling;
+  while (el && !el.classList.contains("suite-row")) {
+    el.classList.toggle("hidden", !open);
+    el = el.nextElementSibling;
+  }
+}
+const mxSearch = document.getElementById("mx-search");
+mxSearch?.addEventListener("input", () => {
+  const q = mxSearch.value.trim().toLowerCase();
+  document.querySelectorAll("#mx-table .case-row").forEach((tr) => {
+    tr.classList.toggle("hidden", !!q && !tr.dataset.search.includes(q));
+  });
+  document.querySelectorAll("#mx-table .suite-row").forEach((sr) => {
+    let el = sr.nextElementSibling, any = false;
+    while (el && !el.classList.contains("suite-row")) {
+      if (!el.classList.contains("hidden")) any = true;
+      el = el.nextElementSibling;
+    }
+    sr.classList.toggle("hidden", !!q && !any);
+  });
+});
+document.addEventListener("click", (ev) => {
+  const sr = ev.target.closest('[data-action="mx-suite"]');
+  if (sr) {
+    mxToggleSuite(sr, !sr.querySelector(".caret").classList.contains("open"));
+    return;
+  }
+  if (ev.target.closest('[data-action="mx-expand"]')) {
+    document.querySelectorAll("#mx-table .suite-row").forEach((s) => mxToggleSuite(s, true));
+    return;
+  }
+  if (ev.target.closest('[data-action="mx-collapse"]')) {
+    document.querySelectorAll("#mx-table .suite-row").forEach((s) => mxToggleSuite(s, false));
+  }
+});
+
+// 矩阵页：只看失败开关（hidden input 承载 0/1 后提交表单）
+const mxFail = document.getElementById("mx-failed");
+mxFail?.addEventListener("change", () => {
+  document.getElementById("mx-fail-hidden").value = mxFail.checked ? "1" : "0";
+  mxFail.closest("form").submit();
+});
+
+// ---- 矩阵格子弹窗：本次执行 / 用例历史（对齐预览版 overlays.js modal） ----
+Object.assign(DRAWER_DICT, {
+  "本次执行": "this execution",
+  "用例历史": "case history",
+  "关闭": "close",
+  "查看原始报错": "view raw error",
+  "完整解释": "full explanation",
+  "人工审查 · 确认通过": "review · confirm pass",
+  "确认失败": "confirm fail",
+  "回退到机器结果": "revert to machine",
+  "AI 分析": "AI analysis",
+  "该配置没有执行记录。": "No executions for this config.",
+  "同平台共": "same platform has",
+  "个环境": "environments",
+  "同配置重跑": "same config rerun",
+  "次": "times",
+  "开始": "started",
+  "机器结果": "machine",
+  "生效结果": "effective",
+  "审查人": "reviewer",
+  "在 case 页查看完整历史 →": "view full history in case page →",
+  "审查已提交，刷新中…": "review submitted, refreshing…",
+});
+let cellModal = null;  // {d, tab, envKey, execId}
+
+function closeModal() {
+  document.getElementById("modal-root").innerHTML = "";
+  cellModal = null;
+}
+function jsBadge(st) {
+  const u = String(st || "").toUpperCase();
+  if (u === "SUCCESS" || u === "PASS" || u === "PASSED") return '<span class="badge b-ok">' + esc(u) + "</span>";
+  if (u === "FAIL" || u === "FAILED" || u === "FAILURE") return '<span class="badge b-bad">' + esc(u) + "</span>";
+  if (u === "RUNNING") return '<span class="badge b-run"><span class="spin"></span>RUNNING</span>';
+  return '<span class="badge b-mut">' + esc(st || "—") + "</span>";
+}
+function jsDur(sec) {
+  if (sec == null) return jt("运行中");
+  const m = Math.floor(sec / 60), s = Math.round(sec % 60);
+  return m ? m + " " + jt("分") + " " + s + " " + jt("秒") : s + " " + jt("秒");
+}
+
+async function openCellModal(bid, suite, c, asic, envKey, execId) {
+  const qs = new URLSearchParams({ build_id: bid, suite, case: c, asic });
+  const res = await fetch("/api/cell-modal?" + qs);
+  const data = await res.json();
+  if (!res.ok) { alert(data.error || jt("加载失败")); return; }
+  cellModal = Object.assign(cellModal || {}, { d: data, envKey: envKey || null,
+                                               execId: execId || null });
+  renderCellModal();
+}
+
+function renderCellModal() {
+  const m = cellModal, d = m.d, root = document.getElementById("modal-root");
+  if (!m.tab) m.tab = "exec";
+  const execs = d.execs;
+  let body = "";
+  if (m.tab === "hist") {
+    body = '<table class="trig-table"><thead><tr><th>' + jt("触发时间") + "</th><th>Job</th><th>OS</th>" +
+      "<th>" + jt("机器结果") + "</th><th>" + jt("生效结果") + "</th><th>" + jt("审查人") + "</th></tr></thead><tbody>" +
+      execs.map((e) => "<tr><td>" + esc(e.started_at || "") + "</td><td class=\"mono\">" +
+        esc(e.job) + " #" + esc(e.build_number) + "</td><td>" + esc(e.os || "") + "</td><td>" +
+        jsBadge(e.result) + "</td><td>" + jsBadge(e.effective) + "</td><td>" +
+        esc(e.reviewer || "") + "</td></tr>").join("") +
+      "</tbody></table><div class=\"modal-actions\"><a class=\"btn sm\" href=\"/run/" + d.build_id +
+      "/case/" + encodeURIComponent(d.suite) + "/" + encodeURIComponent(d.case) + "/" +
+      encodeURIComponent(d.asic) + "\">" + jtd("在 case 页查看完整历史 →") + "</a></div>";
+  } else {
+    // 按 job|os 分组环境；选中 exec：execId > envKey 组最新 > 全局最新
+    const envs = [];
+    execs.forEach((e) => {
+      const k = e.job + "|" + e.os;
+      let g = envs.find((x) => x.key === k);
+      if (!g) { g = { key: k, job: e.job, os: e.os, execs: [] }; envs.push(g); }
+      g.execs.push(e);
+    });
+    let cur = m.execId ? execs.find((e) => e.case_execution_id === m.execId) : null;
+    if (!cur && m.envKey) {
+      const g = envs.find((x) => x.key === m.envKey);
+      if (g) cur = g.execs[g.execs.length - 1];
+    }
+    if (!cur) cur = execs[execs.length - 1];
+    let html = "";
+    if (envs.length > 1) {
+      html += '<div class="rerun-row"><span class="sub">' + jtd("同平台共") + " " + envs.length + " " +
+        jtd("个环境") + "：</span>" + envs.map((x) => {
+          const last = x.execs[x.execs.length - 1];
+          const nf = x.execs.filter((e) => String(e.result).toUpperCase() === "FAILED").length;
+          const on = cur.job === x.job && cur.os === x.os;
+          return '<button class="chip filter-chip' + (on ? " on" : "") + '" data-action="env-pick" data-env="' +
+            esc(x.key) + '">' + esc(x.job) + " · " + esc(x.os) + " · " + esc(last.result) +
+            (nf ? " · " + nf + " " + jt("失败") : "") + "</button>";
+        }).join("") + "</div>";
+    }
+    const cfg = execs.filter((e) => e.job === cur.job && e.os === cur.os);
+    if (cfg.length > 1) {
+      html += '<div class="rerun-row"><span class="sub">' + jtd("同配置重跑") + " " + cfg.length + " " +
+        jtd("次") + "：</span>" + cfg.map((e) => {
+          const on = e.case_execution_id === cur.case_execution_id;
+          return '<button class="chip filter-chip' + (on ? " on" : "") + '" data-action="exec-pick" data-exec="' +
+            e.case_execution_id + '">第 ' + (cfg.indexOf(e) + 1) + " " + jt("次") + " · " +
+            esc((e.started_at || "").slice(5, 16)) + " · " + esc(e.result) +
+            (e === cfg[cfg.length - 1] ? "（" + jt("最新") + "）" : "") + "</button>";
+        }).join("") + "</div>";
+    }
+    html += '<div class="exec-card"><div class="kv-grid">' +
+      "<div><label>ASIC</label><span>" + esc(d.asic) + "</span></div>" +
+      "<div><label>SKU</label><span>" + esc(cur.sku || "—") + "</span></div>" +
+      "<div><label>OS</label><span>" + esc(cur.os || "—") + "</span></div>" +
+      "<div><label>Device</label><span>" + esc(cur.device || "—") + "</span></div>" +
+      "<div><label>Build</label><span class=\"mono\">" + esc(cur.job) + " #" + esc(cur.build_number) + "</span></div>" +
+      "<div><label>" + jt("机器结果") + "</label><span>" + esc(cur.result) + "</span></div>" +
+      "<div><label>" + jt("生效结果") + "</label><span>" + esc(cur.effective) + "</span></div>" +
+      "<div><label>" + jt("耗时") + "</label><span>" + jsDur(cur.duration_sec) + "</span></div>" +
+      "</div>";
+    html += '<div class="badge-row">' + jsBadge(cur.result) +
+      (cur.blocking === "Blocking" && String(cur.result).toUpperCase() === "FAILED"
+        ? '<span class="badge b-bad">Blocking</span>' : "") +
+      (cur.reviewed ? '<span class="badge b-info">' + (String(cur.reviewed).toUpperCase() === "PASS"
+        ? jt("审查通过") : jt("审查不通过")) + (cur.reviewer ? " · " + esc(cur.reviewer) : "") + "</span>" : "") +
+      '<span class="sub">' + esc((cur.started_at || "").slice(0, 16)) + " " + jt("开始") +
+      " · " + jt("耗时") + " " + jsDur(cur.duration_sec) + "</span></div>";
+    if (String(cur.result).toUpperCase() === "FAILED" && cur.error) {
+      html += '<div class="issue-raw mono">' + esc(cur.error) + "</div>";
+    }
+    if (d.analysis) {
+      html += '<div class="issue-basis"><b>' + jtd("AI 分析") + "：</b>" + esc(d.analysis.summary || "") +
+        (d.analysis.stage ? " · " + jt("阶段：") + esc(d.analysis.stage) : "") + "</div>";
+    }
+    html += "</div>";
+    // 操作：人工审查（有权限时）+ 完整解释
+    const canRv = (window.__PERMS__ || []).includes("review");
+    html += '<div class="modal-actions">';
+    if (canRv) {
+      html += '<button class="btn" data-action="rv-exec" data-exec="' + cur.case_execution_id +
+        '" data-verdict="PASS">' + jtd("人工审查 · 确认通过") + "</button>" +
+        '<button class="btn ghost" data-action="rv-exec" data-exec="' + cur.case_execution_id +
+        '" data-verdict="FAIL">' + jtd("确认失败") + "</button>" +
+        (cur.reviewed ? '<button class="btn ghost" data-action="rv-exec" data-exec="' +
+          cur.case_execution_id + '" data-verdict="null">' + jtd("回退到机器结果") + "</button>" : "");
+    }
+    html += '<a class="btn ghost" href="/run/' + d.build_id + "/case/" + encodeURIComponent(d.suite) +
+      "/" + encodeURIComponent(d.case) + "/" + encodeURIComponent(d.asic) + '">' +
+      jtd("完整解释") + " →</a></div>";
+    body = html;
+  }
+  root.innerHTML =
+    '<div class="modal-backdrop" data-action="modal-close"></div>' +
+    '<div class="modal" role="dialog" aria-modal="true">' +
+    '<div class="modal-head"><div><h2>' + esc(d.case) + "</h2>" +
+    '<p class="sub">' + esc(d.suite) + " · " + esc(d.asic) + " · " + jt("批次") + " #" + d.build_id +
+    "</p></div><button class=\"icon-btn\" data-action=\"modal-close\" title=\"" + jtd("关闭") + "\">✕</button></div>" +
+    '<div class="modal-tabs"><button class="tab' + (m.tab === "exec" ? " on" : "") +
+    '" data-action="modal-tab" data-tab="exec">' + jtd("本次执行") + "</button>" +
+    '<button class="tab' + (m.tab === "hist" ? " on" : "") +
+    '" data-action="modal-tab" data-tab="hist">' + jtd("用例历史") + "</button></div>" +
+    '<div class="modal-body">' + body + "</div></div>";
+}
+
+document.addEventListener("click", async (ev) => {
+  if (ev.target.closest(".modal-backdrop") || ev.target.closest('[data-action="modal-close"]')) {
+    closeModal();
+    return;
+  }
+  const tabBtn = ev.target.closest('[data-action="modal-tab"]');
+  if (tabBtn) { cellModal.tab = tabBtn.dataset.tab; renderCellModal(); return; }
+  const envBtn = ev.target.closest('[data-action="env-pick"]');
+  if (envBtn) { cellModal.envKey = envBtn.dataset.env; cellModal.execId = null; renderCellModal(); return; }
+  const exBtn = ev.target.closest('[data-action="exec-pick"]');
+  if (exBtn) { cellModal.execId = parseInt(exBtn.dataset.exec, 10); renderCellModal(); return; }
+  const rvBtn = ev.target.closest('[data-action="rv-exec"]');
+  if (rvBtn) {
+    const v = rvBtn.dataset.verdict;
+    const res = await fetch("/api/reviews", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ case_execution_id: parseInt(rvBtn.dataset.exec, 10),
+                             reviewed_result: v === "null" ? null : v,
+                             reviewer_note: "矩阵格子弹窗审查" }),
+    });
+    const data = await res.json();
+    if (data.ok) { closeModal(); alert(jtd("审查已提交，刷新中…")); location.reload(); }
+    else alert(data.error || jt("审查失败"));
+    return;
+  }
+  const cellBtn = ev.target.closest('[data-action="cell-open"]');
+  if (cellBtn) {
+    const bid = location.pathname.split("/")[2];
+    await openCellModal(bid, cellBtn.dataset.suite, cellBtn.dataset.case,
+                        cellBtn.dataset.asic);
+  }
+});
+Object.assign(DRAWER_DICT, {
+  "运行中": "running", "失败": "failed", "最新": "latest", "批次": "batch",
+  "触发时间": "triggered at", "耗时": "duration", "阶段：": "stage: ",
+  "审查通过": "review pass", "审查不通过": "review fail",
 });

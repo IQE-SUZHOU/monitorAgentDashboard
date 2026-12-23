@@ -3,25 +3,51 @@
 <head>
 <meta charset="utf-8">
 <title>{% block title %}monitorAgentDashboard{% endblock %}</title>
-<link rel="stylesheet" href="/static/css/base.css">
+<link rel="stylesheet" href="/static/css/base.css?v={{ assets_v }}">
 </head>
 <body>
 <header class="topbar">
-  <div class="brand"><a href="/">MonitorAgent Dashboard</a></div>
-  <div class="search-box">
-    <input id="global-search" placeholder="{{ _("搜索用例 / 分支 / commit / 构建号…") }}" autocomplete="off">
-    <div id="search-results" class="search-results hidden"></div>
+  <a class="brand" href="/">
+    <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true">
+      <rect x="1" y="1" width="24" height="24" rx="7" fill="#2563eb"/>
+      <path d="M5 15 L9 15 L11 8 L14 19 L16 12 L21 12" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+    <span class="brand-name">MonitorAgent</span>
+    <span class="brand-sub">{{ _("CI 巡检 Dashboard") }}</span>
+  </a>
+  <div class="global-search">
+    <svg class="gq-icon" width="15" height="15" viewBox="0 0 15 15" aria-hidden="true"><circle cx="6.5" cy="6.5" r="5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10.5 10.5 L14 14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    <input id="global-search" type="search" placeholder="{{ _("查询：用例 / 分支 / Commit / Build / 报错文本 / FAIL…") }}" autocomplete="off" aria-label="{{ _("全局查询") }}">
+    <div id="search-results" class="gq-panel hidden"></div>
   </div>
-  <div class="user-chip">
-    {% if me %}{{ me.name }}（{{ me.group }}）
-    {% if 'manage_users' in me.perms %}<a href="/admin/users">{{ _("用户管理") }}</a>{% endif %}
+  <div class="topbar-right">
+    <div class="user-box" id="user-box">
+      {% if me %}
+      <button class="user-chip" id="user-chip" title="{{ me.name }} · {{ me.group }}">
+        <span class="user-ava">{{ me.name[:1] }}</span>
+        <span class="user-meta"><b>{{ me.name }}</b><small>{{ me.group }}</small></span>
+        <span class="user-caret">▾</span>
+      </button>
+      <div class="user-menu">
+        {% if 'manage_users' in me.perms %}
+        <a class="user-item" href="/admin/users"><span class="user-meta"><b>{{ _("用户管理") }}</b><small>{{ _("新增 / 删除用户 · 分配用户组与权限") }}</small></span></a>
+        {% endif %}
+        <button class="user-item" id="logout-btn"><span class="user-meta"><b>{{ _("退出登录") }}</b></span></button>
+      </div>
+      {% else %}
+      <a class="btn sm" href="/login">{{ _("登录") }}</a>
+      {% endif %}
+    </div>
     <button id="lang-toggle" class="lang-btn" title="切换界面语言 / Switch UI language">{% if lang == 'en' %}中文{% else %}EN{% endif %}</button>
-    <button id="logout-btn">{{ _("退出") }}</button>
-    {% else %}<a href="/login">{{ _("登录") }}</a>{% endif %}
+    <span class="src-chip" title="{{ _("数据由 Jenkins REST API 采集入库（当前库内为演示数据）") }}">
+      <span class="src-dot"></span>{{ _("数据源 Jenkins · FastAPI 后端 · PostgreSQL") }}
+    </span>
+    <span class="collect-time">{{ _("最近采集") }} {{ last_collect }}</span>
   </div>
 </header>
 <main>{% block content %}{% endblock %}</main>
 <script>window.__LANG__ = "{{ lang }}";</script>
-<script src="/static/js/app.js"></script>
+<script>window.__PERMS__ = {{ (me.perms if me else []) | tojson }};</script>
+<script src="/static/js/app.js?v={{ assets_v }}"></script>
 </body>
 </html>
