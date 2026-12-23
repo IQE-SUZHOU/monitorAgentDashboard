@@ -73,7 +73,7 @@ ARTIFACT_PATHS = ("logs/dmesg.txt", "logs/rocm-smi.txt")
 
 
 def blob_rel_job(job, number, rel):
-    return "builds/%s/%d/%s" % (job, number, rel.replace("/", "_"))
+    return "%s/%s/%d/%s" % (FULL_PREFIX, job, number, rel.replace("/", "_"))
 
 
 def write_blob(rel, text):
@@ -86,9 +86,18 @@ def write_blob(rel, text):
     return "file://" + str(p.resolve()), len(data)
 
 
+FULL_PREFIX = "builds"               # 本脚本的保留对象前缀（seed_demo 用 demo-compact/）
+
+
+def blob_prefix_dir():
+    return BLOB_DIR / FULL_PREFIX
+
+
 def clean_blobs():
-    if BLOB_DIR.is_dir():
-        shutil.rmtree(BLOB_DIR)
+    """只清本脚本这份演示数据的保留对象，不动别的数据集。"""
+    d = blob_prefix_dir()
+    if d.is_dir():
+        shutil.rmtree(d)
         return True
     return False
 

@@ -47,8 +47,13 @@ CONSOLE_PATH = "consoleText"                       # 我方先行口径（上游
 ARTIFACT_PATHS = ("logs/dmesg.txt", "logs/rocm-smi.txt")
 
 
+DEMO_PREFIX = "demo-compact"        # 与 seed_full 的保留对象分开（同 URL 的两套演示数据）
+
+
 def blob_rel_job(job, number, rel):
-    return "builds/%s/%d/%s" % (job, number, rel.replace("/", "_"))
+    # 加数据集前缀：两套演示数据都用 bare-metal-rocm #7940 这类编号，
+    # 不加前缀会互相覆盖同一个保留对象（库里记的字节数就对不上文件了）
+    return "%s/builds/%s/%d/%s" % (DEMO_PREFIX, job, number, rel.replace("/", "_"))
 
 
 def write_blob(rel, text):
@@ -62,8 +67,10 @@ def write_blob(rel, text):
 
 
 def clean_blobs():
-    if BLOB_DIR.is_dir():
-        shutil.rmtree(BLOB_DIR)
+    """只清自己这份数据集的保留对象，不动 seed_full 写的 builds/。"""
+    d = BLOB_DIR / DEMO_PREFIX
+    if d.is_dir():
+        shutil.rmtree(d)
 
 
 def demo_console(cases, result="UNSTABLE", aborted=False):
