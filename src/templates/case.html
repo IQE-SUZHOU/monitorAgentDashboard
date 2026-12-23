@@ -137,8 +137,9 @@
   {% endif %}
   <div class="evi-row">
     <button id="log-btn" class="btn sm ghost" data-case="{{ e.case_execution_id }}">{{ _("查看日志摘录") }}</button>
-    <span class="tag">junit.xml</span>
-    <span class="sub">{{ _("采集自 Jenkins testReport / consoleText") }}</span>
+    {% for t in det.evidence %}<span class="tag{{ ' tag-mut' if t.availability != 'available' }}"
+      title="{{ _("可用性") }}：{{ t.availability }} · {{ t.path }}">{{ t.label }}{% if t.availability != 'available' %} · {{ _("未归档") }}{% endif %}</span>{% endfor %}
+    <span class="sub">{{ _("采集自 Jenkins testReport / 控制台日志（保留对象）") }}</span>
   </div>
   <pre id="log-view" class="log-view hidden"></pre>
 </div>

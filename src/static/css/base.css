@@ -257,6 +257,15 @@ h1 { font-size:22px; } h2 { font-size:16px; margin:20px 0 8px; } h3 { font-size:
 .drawer-head h3 { margin: 0; font-size: 15px; }
 .drawer-head .sub { margin: 3px 0 0; color: var(--mut); font-size: 12px; }
 .drawer-body { padding: 14px 18px; overflow-y: auto; flex: 1; }
+/* Job 级日志抽屉：宽度与正文样式逐条移植预览版 overlays.css（.drawer.wide / .log-body） */
+.drawer.wide { width: min(680px, 94vw); }
+.log-body { background: #0f172a; margin: 0; padding: 13px 0; }
+.log-body .log-line { color: #cbd5e1; font-size: 12px; line-height: 1.75;
+  padding: 0 16px; white-space: pre-wrap; word-break: break-all; }
+.log-body .log-line.err { color: #fca5a5; background: rgba(220, 38, 38, .14); }
+.log-body .log-line.warn { color: #fcd34d; }
+.log-body .ln { display: inline-block; width: 30px; color: #475569; user-select: none; }
+.log-body .tx-mut, .log-body .tx-err { padding: 0 16px; }
 .icon-btn { border: none; background: none; cursor: pointer; font-size: 15px; color: var(--mut); }
 .fail-item { border: 1px solid var(--line); border-left: 3px solid var(--err);
   border-radius: 8px; padding: 11px 13px; margin-bottom: 10px; transition: box-shadow .14s; }
@@ -292,6 +301,8 @@ a.btn.ghost, a.btn.ghost:visited { color: var(--blue-deep); }
 .run-page .info-grid span { font-size: 13.5px; }
 .tag { display: inline-block; font-size: 11px; color: #475569; background: #f1f5f9;
   border: 1px solid var(--line); border-radius: 5px; padding: 1px 7px; vertical-align: middle; }
+/* 证据不可用（快照存在但正文未归档/未采集）时用描边变体，不和"有证据"同色 */
+.tag.tag-mut { color: #92400e; background: #fffdf5; border-color: #fde68a; }
 .run-page .banner { display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
   border-radius: var(--radius); padding: 13px 18px; margin-bottom: 14px; border: 1px solid; }
 .run-page .banner b { font-size: 15px; letter-spacing: .02em; }

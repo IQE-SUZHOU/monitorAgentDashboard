@@ -48,6 +48,10 @@
     <div class="issue-basis">{{ _("判断依据：失败发生在环境准备阶段，JUnit 未生成 —— 属于基础设施问题，影响") }}
       {{ a.card.asics|join(' / ') }} {{ _("的结果采集。") }}
       {% if a.next_action %}{{ _("建议先查：") }}{{ a.next_action }}{% endif %}</div>
+    <div class="issue-actions">
+      {% if a.card.console_available %}<button class="btn sm ghost" data-action="open-job-log"
+        data-build="{{ a.card.build_id }}">{{ _("Jenkins 日志") }}</button>{% endif %}
+    </div>
   </div>
   {% endfor %}
 </div>

@@ -46,6 +46,10 @@
   </div>
 </header>
 <main>{% block content %}{% endblock %}</main>
+{# 弹层容器全站共用（热图抽屉 / Job 日志抽屉 / 格子弹窗）：原先只在单个页面里定义，
+   批次页与异常汇总页没有 drawer-root，抽屉类交互会落空 #}
+<div id="drawer-root"></div>
+<div id="modal-root"></div>
 <script>window.__LANG__ = "{{ lang }}";</script>
 <script>window.__PERMS__ = {{ (me.perms if me else []) | tojson }};</script>
 <script src="/static/js/app.js?v={{ assets_v }}"></script>

@@ -6,6 +6,8 @@
   {% if c.missing_report %}<div class="job-reason">⚠ {{ _("报告缺失（构建完成但无 junit 归档）") }}</div>{% endif %}
   {% if c.abnormal %}<div class="job-reason"><b>{{ _("Job 异常") }}</b>{{ _("（非用例失败）") }}：{{ c.abnormal.summary }}</div>{% endif %}
   <div class="job-actions">
+    {% if c.console_available %}<button class="btn sm ghost" data-action="open-job-log"
+      data-build="{{ c.build_id }}">{{ _("Jenkins 日志") }}</button>{% endif %}
     <a class="btn sm ghost" href="/run/{{ build_id }}/matrix">{{ _("测试矩阵") }} →</a>
     {% if c.abnormal %}<a class="btn sm ghost" href="/run/{{ build_id }}/issues">{{ _("异常汇总") }} →</a>{% endif %}
   </div>

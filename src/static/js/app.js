@@ -263,6 +263,7 @@ document.addEventListener("click", async (ev) => {
   if (!cell) return;
   const { branch, dim, row, day } = cell.dataset;
   const root = document.getElementById("drawer-root");
+  if (!root) return;
   root.innerHTML = `<div class="drawer-backdrop"></div>
     <aside class="drawer">
       <div class="drawer-head">
@@ -311,6 +312,55 @@ document.addEventListener("click", async (ev) => {
     </div>`;
   }
   root.querySelector(".drawer-body").innerHTML = html;
+});
+
+// ---- Job 级 Jenkins 日志抽屉（console 源快照 + 保留对象正文，带行号） ----
+Object.assign(DRAWER_DICT, {
+  "Jenkins 日志": "Jenkins log",
+  "正在读取…": "loading…",
+  "读取失败": "load failed",
+  "日志不可用": "log not available",
+  "已截断": "truncated",
+  "无日志内容": "(no log content)",
+  "可用性": "availability",
+  "未归档": "not archived",
+});
+document.addEventListener("click", async (ev) => {
+  const btn = ev.target.closest('[data-action="open-job-log"]');
+  if (!btn) return;
+  const root = document.getElementById("drawer-root");
+  if (!root) return;
+  root.innerHTML = `<div class="drawer-backdrop"></div>
+    <aside class="drawer wide">
+      <div class="drawer-head">
+        <div><h3>${jtd("Jenkins 日志")}</h3>
+          <p class="sub">${jtd("正在读取…")}</p></div>
+        <button class="icon-btn" type="button" title="close">✕</button>
+      </div>
+      <div class="drawer-body"><p class="tx-mut">${jtd("正在读取…")}</p></div>
+    </aside>`;
+  root.querySelector(".icon-btn").addEventListener("click", closeDrawer);
+  root.querySelector(".drawer-backdrop").addEventListener("click", closeDrawer);
+  document.addEventListener("keydown", function onEsc(e) {
+    if (e.key === "Escape") { closeDrawer(); document.removeEventListener("keydown", onEsc); }
+  });
+  try {
+    const res = await fetch("/api/job-log?build_id=" + encodeURIComponent(btn.dataset.build));
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+    const body = root.querySelector(".drawer-body");
+    body.className = "drawer-body log-body mono";
+    body.innerHTML = (data.lines || []).length
+      ? data.lines.map((l) => `<div class="log-line ${esc(l.level)}">` +
+          `<span class="ln">${l.n}</span>${esc(l.text)}</div>`).join("")
+      : `<p class="tx-mut">${jtd("无日志内容")}</p>`;
+    root.querySelector(".drawer-head h3").textContent = data.title || jtd("Jenkins 日志");
+    root.querySelector(".drawer-head .sub").textContent =
+      (data.sub || "") + (data.truncated ? " · " + jtd("已截断") : "");
+  } catch (e) {
+    root.querySelector(".drawer-body").innerHTML =
+      `<p class="tx-err">${jtd("读取失败")}${e.message ? ": " + esc(e.message) : ""}</p>`;
+  }
 });
 
 // ---- 批次页：下游 Job 展开/收起（>12 个默认折叠） ----
@@ -503,6 +553,15 @@ function renderCellModal() {
         (d.analysis.stage ? " · " + jt("阶段：") + esc(d.analysis.stage) : "") + "</div>";
     }
     html += "</div>";
+    // 证据标签：由真实源快照 / 分析引用驱动（没有快照就不显示，不硬编码文件名）
+    if (d.evidence && d.evidence.length) {
+      html += '<div class="evi-row">' + d.evidence.map((t) =>
+        '<span class="tag' + (t.availability !== "available" ? " tag-mut" : "") +
+        '" title="' + jtd("可用性") + "：" + esc(t.availability) + " · " + esc(t.path) +
+        '">' + esc(t.label || t.path) +
+        (t.availability !== "available" ? " · " + jtd("未归档") : "") + "</span>").join("") +
+        "</div>";
+    }
     // 操作：人工审查（有权限时）+ 完整解释
     const canRv = (window.__PERMS__ || []).includes("review");
     html += '<div class="modal-actions">';
