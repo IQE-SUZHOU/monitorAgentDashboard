@@ -44,7 +44,9 @@ class StorageBackend(ABC):
         """构建查询，返回 dict 含 D11 字段（kernel_branch/kernel_commit_id/
         kernel_osdb_build_id/trigger_run_id）与 job_full_name。
         trigger_only=True 只返回 Trigger 构建：优先按 trigger_run_id 被引用
-        识别，TRIGGER_JOB_NAMES 配置兜底。"""
+        识别，TRIGGER_JOB_NAMES 配置兜底。
+        排序口径：按 build_id 升序（两实现一致）；要"最近批次"请自行按
+        started_at 排序，不要假定 limit 取到的是最新构建。"""
 
     @abstractmethod
     def build_by_id(self, build_id):

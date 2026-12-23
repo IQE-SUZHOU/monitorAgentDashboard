@@ -91,7 +91,8 @@ def main():
     if not triggers:
         print("FAIL  访问层没有 Trigger 构建（先跑 scripts/seed_full.py）")
         return 1
-    tb_sample = triggers[0]
+    # builds() 按 build_id 升序返回，这里自己挑最近的 Trigger 做样本
+    tb_sample = max(triggers, key=lambda t: t["started_at"])
     bid = tb_sample["build_id"]
     fails = backend.dashboard_rows(failures_only=True, limit=200)
     # 挑一条没有审查记录、且能定位所属批次的失败执行（审查闭环用它）
