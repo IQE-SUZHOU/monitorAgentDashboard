@@ -1,80 +1,160 @@
 {% extends "base.html" %}
+{% from "_macros.html" import case_badge %}
 {% block content %}
-{% set e = latest %}
-{% set a = det.analysis %}
-{% set r = det.review %}
-<div class="page-head">
-  <a href="/run/{{ build_id }}/matrix">{{ _("← 返回矩阵") }}</a>
-  <h1>{{ suite }}/{{ case }} <span class="chip">{{ asic }}</span></h1>
+{% set e = latest %}{% set a = det.analysis %}{% set r = det.review %}
+{% set eff_u = (e.effective_result or '') | upper %}
+{% set fail = eff_u in ('FAILED', 'FAIL', 'REGRESSION') %}
+{% set blocking = r and r.blocking_decision == 'Blocking' %}
+{% set prev = history[-2] if history|length > 1 else none %}
+<div class="run-page">
+<nav class="crumb">
+  <a href="/">{{ _("每日概览") }}</a><span>/</span>
+  <span><a href="/run/{{ build_id }}">Trigger #{{ build_id }}</a></span><span>/</span>
+  <span><a href="/run/{{ build_id }}/matrix">{{ _("测试矩阵") }}</a></span><span>/</span>
+  <span class="cur">{{ suite }}/{{ case }}</span>
+</nav>
+
+<div class="case-head">
+  <h1>{{ suite }}/{{ case }} · {{ asic }}
+    {% if e.device_name %} · {{ e.device_name }}{% endif %} · {{ _("批次") }} #{{ build_id }}</h1>
+  <div class="badge-row">
+    {{ case_badge(e.effective_result or e.case_status) }}
+    {% if fail %}
+      {% if blocking %}<span class="badge b-err o">Blocking</span><span class="badge b-mut">G0</span>
+      {% else %}<span class="badge b-warn o">Non-blocking</span><span class="badge b-mut">G1</span>{% endif %}
+    {% endif %}
+    {% if r and r.reviewed_result %}
+    <span class="badge {{ 'b-ok' if r.reviewed_result == 'PASS' else 'b-info' }}">
+      {{ _("人工确认通过") if r.reviewed_result == 'PASS' else _("人工确认不通过") }}
+      · {{ r.reviewer_id }}</span>
+    {% elif r %}<span class="badge b-mut">{{ _("回退") }} · {{ r.reviewer_id }}</span>{% endif %}
+  </div>
 </div>
 
-<div class="detail-grid">
-  <section class="panel">
-    <h2>{{ _("执行信息") }}</h2>
-    <table class="kv">
-      <tr><td>{{ _("机器结果") }}</td><td><b>{{ e.case_status }}</b></td></tr>
-      <tr><td>{{ _("生效结果") }}</td><td><b>{{ e.effective_result if e.effective_result is defined else '?' }}</b>
-        {% if r and r.reviewed_result %}<span class="dim">{{ _("（人工审查后）") }}</span>{% endif %}</tr>
-      <tr><td>{{ _("耗时") }}</td><td>{{ e.duration_seconds }} s</td></tr>
-      <tr><td>{{ _("开始") }}</td><td>{{ e.execution_started_at }}</td></tr>
-      <tr><td>{{ _("构建") }}</td><td class="mono">build_id {{ e.build_id if e.build_id is defined else '?' }}</td></tr>
-    </table>
-    {% if e.error_details %}
-    <h3>{{ _("原始报错") }}</h3>
-    <pre class="raw-error">{{ e.error_details }}</pre>
+{% if fail %}
+<div class="card detail-card"><h2>{{ _("失败摘要") }}</h2>
+  {% if blocking %}
+  <div class="gate-note"><b>{{ _("阻塞失败：发布受阻") }}</b>
+    <span>{{ _("需排查解决后方可放行；人工审查标记为 Blocking。") }}</span></div>
+  {% endif %}
+  <div class="kv-grid">
+    <div><label>{{ _("失败阶段") }}</label><span>{{ a.failure_stage if a else '—' }}</span></div>
+    <div><label>{{ _("可能原因") }}</label><span>{{ a.summary if a else '—' }}</span></div>
+    <div><label>{{ _("判断依据") }}</label><span>{{ a.reasoning_basis if a else '—' }}</span></div>
+    <div><label>{{ _("建议先查") }}</label><span class="tx-blue">{{ a.next_action if a else '—' }}</span></div>
+  </div>
+</div>
+
+<div class="card detail-card agent-card">
+  <h2><span class="agent-dot"></span>{{ _("Agent 分析") }}
+    {% if a %}<small>v{{ a.analysis_version }} · {{ a.analysis_status }}</small>{% endif %}</h2>
+  {% if a %}
+  <div class="agent-block"><label>{{ _("原始报错") }}</label>
+    <pre class="raw mono">{{ e.error_details or '—' }}</pre></div>
+  <div class="agent-cols">
+    <div class="agent-block"><label>{{ _("已知现象") }}
+      <span class="tag">{{ _("V1.1 功能（本期未接入）") }}</span></label>
+      <p>{{ _("已知现象归纳依赖 known_issues 数据源，属正式版本 V1.1 功能，MVP 版本不上线（后端与上游未接入）。展示位置保留。") }}</p></div>
+    <div class="agent-block warn"><label>{{ _("尚缺证据") }}</label>
+      <p>{{ a.missing_evidence or '—' }}</p></div>
+    <div class="agent-block blue"><label>{{ _("建议先查") }}</label>
+      <p>{{ a.next_action or '—' }}</p></div>
+  </div>
+  {% else %}<p class="sub">{{ _("尚无 Agent 分析") }}</p>{% endif %}
+</div>
+{% endif %}
+
+<div class="card detail-card"><h2>{{ _("执行信息") }}</h2>
+  <div class="kv-grid">
+    <div><label>{{ _("测试结果") }}</label>
+      <span>{{ case_badge(e.case_status) }} <small>{{ e.case_status }}</small></span></div>
+    <div><label>{{ _("生效结果") }}</label>
+      <span>{{ case_badge(e.effective_result) }}
+        {% if r and r.reviewed_result %}<small>{{ _("（人工审查后）") }}</small>{% endif %}</span></div>
+    <div><label>{{ _("上次结果") }}</label>
+      <span>{{ prev.case_status if prev else '—' }}</span></div>
+    <div><label>{{ _("构建来源") }}</label>
+      <span>{{ _("业务版本") }} {{ e.kernel_osdb_build_id or '—' }} ·
+        <code class="mono">{{ e.job_full_name }} #{{ e.build_number }}</code></span></div>
+    <div><label>{{ _("平台 / OS") }}</label><span>{{ asic }} · {{ e.os_name or '—' }}</span></div>
+    <div><label>SKU / Device</label>
+      <span>{{ e.sku_name or '—' }} / {{ e.device_name or '—' }}</span></div>
+    <div><label>{{ _("耗时") }}</label><span>{{ e.duration_seconds }} s</span></div>
+    <div><label>{{ _("开始") }}</label><span>{{ e.execution_started_at }}</span></div>
+  </div>
+</div>
+
+<div class="two-col">
+  <div class="card detail-card"><h2>Known Issue
+    <span class="tag">{{ _("V1.1 功能（本期未接入）") }}</span></h2>
+    <div class="ki-note">{{ _("已知问题匹配（known_issues）为正式版本 V1.1 功能，MVP 版本不上线：后端与上游数据源尚未接入。展示位置保留，接入后此处将显示命中的已知问题编号、标题与状态。") }}</div>
+  </div>
+
+  <div class="card detail-card"><h2>Review Decision</h2>
+    {% if blocking %}
+    <div class="review"><span class="badge b-warn">{{ _("阻塞 · 待解决") }}</span>
+      <p class="sub">{{ _("阻塞失败需排查解决后方可放行。") }}</p></div>
+    {% elif r and r.reviewed_result %}
+    <div class="review"><span class="badge {{ 'b-ok' if r.reviewed_result == 'PASS' else 'b-info' }}">
+      {{ _("人工确认通过") if r.reviewed_result == 'PASS' else _("人工确认不通过") }}</span>
+      <p class="sub">{{ _("非阻塞结果，按常规流程处理。") }}</p></div>
+    {% else %}
+    <div class="review"><span class="badge b-mut">{{ _("尚无审查") }}</span>
+      <p class="sub">{{ _("按常规流程处理。") }}</p></div>
     {% endif %}
-    <button id="log-btn" data-case="{{ e.case_execution_id }}">{{ _("查看日志摘录") }}</button>
-    <pre id="log-view" class="log-view hidden"></pre>
-  </section>
-
-  <section class="panel">
-    <h2>{{ _("Agent 分析") }}</h2>
-    {% if a %}
-    <table class="kv">
-      <tr><td>{{ _("状态") }}</td><td>{{ a.analysis_status }}（v{{ a.analysis_version }}）</td></tr>
-      {% if a.failure_stage %}<tr><td>{{ _("失败阶段") }}</td><td>{{ a.failure_stage }}</td></tr>{% endif %}
-      <tr><td>{{ _("摘要") }}</td><td>{{ a.summary }}</td></tr>
-      {% if a.reasoning_basis %}<tr><td>{{ _("判断依据") }}</td><td>{{ a.reasoning_basis }}</td></tr>{% endif %}
-      {% if a.next_action %}<tr><td>{{ _("建议先查") }}</td><td>{{ a.next_action }}</td></tr>{% endif %}
-      {% if a.missing_evidence %}<tr><td>{{ _("尚缺证据") }}</td><td class="warn-text">{{ a.missing_evidence }}</td></tr>{% endif %}
-    </table>
-    {% else %}<p class="empty">{{ _("尚无分析（本执行或该用例最新完成分析不存在）") }}</p>{% endif %}
-  </section>
-
-  <section class="panel">
-    <h2>{{ _("人工审查") }}</h2>
-    {% if r %}
-    <div class="review-current">
-      {{ _("最新：") }}{% if r.reviewed_result %}<b>{{ r.reviewed_result }}</b>{% else %}<b>{{ _("回退（机器结果生效）") }}</b>{% endif %}
-      · {{ r.reviewer_id }} · {{ r.reviewed_at }}
-      {% if r.review_comment %}<div class="dim">{{ r.review_comment }}</div>{% endif %}
-    </div>
-    {% else %}<p class="empty">{{ _("尚无审查") }}</p>{% endif %}
     {% if me and 'review' in me.perms %}
     <form id="review-form" class="review-form">
       <input type="hidden" id="rv-case" value="{{ e.case_execution_id }}">
-      <label><input type="radio" name="result" value="PASS"> {{ _("确认误报（PASS）") }}</label>
-      <label><input type="radio" name="result" value="FAIL"> {{ _("确认失败（FAIL）") }}</label>
-      <label><input type="radio" name="result" value="null" checked> {{ _("回退到机器结果") }}</label>
-      <input id="rv-note" placeholder="{{ _("备注（为什么这么改）") }}">
-      <button type="submit">{{ _("提交审查") }}</button>
-      <span id="rv-msg" class="dim"></span>
+      {% if r %}
+      <div class="rv-state {{ 'pass' if r.reviewed_result == 'PASS' else ('fail' if r.reviewed_result == 'FAIL' else 'stale') }}">
+        <b>{% if r.reviewed_result == 'PASS' %}{{ _("人工确认通过") }}
+          {% elif r.reviewed_result == 'FAIL' %}{{ _("人工确认不通过") }}
+          {% else %}{{ _("回退（机器结果生效）") }}{% endif %}</b>
+        <span>{{ r.reviewer_id }} · {{ r.reviewed_at }}
+          {%- if r.review_comment %} · {{ r.review_comment }}{% endif %}</span>
+      </div>
+      {% endif %}
+      <div class="rv-row">
+        <label class="rv-opt"><input type="radio" name="result" value="PASS"> {{ _("确认通过") }}</label>
+        <label class="rv-opt"><input type="radio" name="result" value="FAIL"> {{ _("确认不通过") }}</label>
+        <label class="rv-opt"><input type="radio" name="result" value="null"> {{ _("回退到机器结果") }}</label>
+      </div>
+      <div class="rv-row"><span class="rv-who">{{ _("核对人") }}：<b>{{ me.name }}</b>
+        <span class="tx-mut">{{ _("（核对人即登录用户，不允许手填）") }}</span></span>
+        <input id="rv-note" class="grow" placeholder="{{ _("备注（为什么这么改）") }}"></div>
+      <div class="rv-row"><button type="submit" class="btn sm">{{ _("提交审查") }}</button>
+        <span id="rv-msg" class="sub"></span></div>
     </form>
-    {% else %}<p class="dim">{{ _("需要 review 权限") }}</p>{% endif %}
-  </section>
+    {% else %}<p class="sub dim">{{ _("需要 review 权限") }}</p>{% endif %}
+  </div>
+</div>
 
-  <section class="panel">
-    <h2>{{ _("本格执行历史") }}（{{ history|length }}）</h2>
-    {# 视图（上游口径）无 execution_started_at，历史表不展示开始时间 #}
-    <table class="hist">
-      <tr><th>#</th><th>{{ _("机器结果") }}</th><th>{{ _("生效结果") }}</th><th>{{ _("耗时") }}</th></tr>
-      {% for h in history %}
-      <tr class="{{ 'hist-fail' if h.effective_result in ('FAILED','FAIL','REGRESSION') else '' }}">
-        <td>{{ loop.index }}</td><td>{{ h.case_status }}</td><td>{{ h.effective_result }}</td>
-        <td>{{ h.duration_seconds }}</td>
-      </tr>
-      {% endfor %}
-    </table>
-  </section>
+<div class="card detail-card"><h2>Jenkins Evidence</h2>
+  {% if e.error_details or e.stdout_excerpt or e.stderr_excerpt %}
+  <pre class="log-excerpt mono">{% for line in (e.error_details or '').split('\n') if line.strip() %}<span class="log-line err">{{ line }}</span>
+{% endfor %}{% for line in ((e.stdout_excerpt or '') ~ '\n' ~ (e.stderr_excerpt or '')).split('\n') if line.strip() %}<span class="log-line">{{ line }}</span>
+{% endfor %}</pre>
+  {% endif %}
+  <div class="evi-row">
+    <button id="log-btn" class="btn sm ghost" data-case="{{ e.case_execution_id }}">{{ _("查看日志摘录") }}</button>
+    <span class="tag">junit.xml</span>
+    <span class="sub">{{ _("采集自 Jenkins testReport / consoleText") }}</span>
+  </div>
+  <pre id="log-view" class="log-view hidden"></pre>
+</div>
+
+<div class="card detail-card"><h2>{{ _("本格执行历史") }}（{{ history|length }}）</h2>
+  <table class="hist">
+    <tr><th>#</th><th>{{ _("机器结果") }}</th><th>{{ _("生效结果") }}</th>
+      <th>{{ _("审查") }}</th><th>{{ _("耗时") }}</th></tr>
+    {% for h in history %}
+    <tr class="{{ 'hist-fail' if (h.effective_result or '') | upper in ('FAILED', 'FAIL', 'REGRESSION') else '' }}">
+      <td>{{ loop.index }}</td><td>{{ h.case_status }}</td><td>{{ h.effective_result }}</td>
+      <td>{% if h.reviewer_id %}{{ h.reviewed_result or '—' }} · {{ h.reviewer_id }}{% else %}—{% endif %}</td>
+      <td>{{ h.duration_seconds }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+</div>
 </div>
 {% endblock %}
