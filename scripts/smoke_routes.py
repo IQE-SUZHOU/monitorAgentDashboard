@@ -20,6 +20,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from http.cookiejar import CookieJar
+from pathlib import Path
 
 sys.path.insert(0, ".")
 
@@ -193,6 +194,21 @@ def main():
         except (json.JSONDecodeError, KeyError, IndexError):
             check("Job 日志返回 JSON 与 lines", False, raw[:120])
     code("Job 日志 不存在的 build", "GET", "/api/job-log?build_id=999999", 404)
+    # 用例页"打开完整日志"：带 case_execution_id 时应返回库里的 evidence_refs 行段
+    own_bid = backend.case_execution_build_id(target["case_execution_id"])
+    if own_bid is not None:
+        st, raw = code("Job 日志 用例定位", "GET",
+                       f"/api/job-log?build_id={own_bid}"
+                       f"&case_execution_id={target['case_execution_id']}", 200)
+        try:
+            js = json.loads(raw)
+            f = js.get("focus")
+            ok = bool(f) and 1 <= f["line_start"] <= f["line_end"]
+            if ok and f["line_end"] <= len(js.get("lines") or []):
+                ok = any(l["n"] >= f["line_start"] for l in js["lines"])
+            check("Job 日志定位行段取自 evidence_refs", ok, str(f)[:120])
+        except (json.JSONDecodeError, KeyError, TypeError):
+            check("Job 日志定位行段取自 evidence_refs", False, raw[:120])
     code("用户列表", "GET", "/api/admin/users", 200)
     branch = tb_sample.get("kernel_branch") or "all"
     day = tb_sample["started_at"].date().isoformat()
@@ -240,11 +256,23 @@ def main():
         ("审查提示区", page_case, 'id="rv-msg"'),
         ("日志按钮", page_case, "log-btn"),
         ("证据行（标签由数据驱动）", page_case, 'class="evi-row"'),
+        ("用例页 执行记录入口（复用格子弹窗）", page_case, 'data-action="cell-open"'),
+        ("用例页 完整日志入口", page_case, 'data-action="open-job-log"'),
         ("Job 日志按钮契约", page_batch, 'data-action="open-job-log"'),
         ("known_issues V1.1 展示位文案", page_case, "本期未接入"),
     ]
     for name, html, needle in contracts:
         check(f"契约 {name}", needle in html, f"缺少 {needle}")
+    # 布局契约：只看失败开关在工具条上（对齐预览版 mx-toolbar，不在筛选行里）
+    i_tool = page_matrix.find('class="mx-toolbar"')
+    i_switch = page_matrix.find('id="mx-failed"')
+    check("布局 只看失败开关位于工具条", -1 < i_tool < i_switch,
+          f"mx-toolbar@{i_tool} mx-failed@{i_switch}")
+    css = (Path(__file__).resolve().parents[1] / "src/static/css/base.css").read_text(
+        encoding="utf-8")
+    check("样式 开关药丸样式已移植（.switch 药丸 + checked 位移）",
+          ".switch i::after" in css and ".switch input:checked + i" in css
+          and ".switch input:checked + i::after" in css, "缺 .switch 规则")
 
     # ---------- 7. 审查闭环（写库，收尾清理） ----------
     created = []

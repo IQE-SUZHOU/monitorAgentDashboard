@@ -400,11 +400,16 @@ def api_log(request: Request, case_execution_id: int):
 
 
 @app.get("/api/job-log")
-def api_job_log(request: Request, build_id: int):
-    """Job 级 Jenkins 控制台日志（console 源快照 + 保留对象正文）。"""
+def api_job_log(request: Request, build_id: int,
+                case_execution_id: int | None = None):
+    """Job 级 Jenkins 控制台日志（console 源快照 + 保留对象正文）。
+
+    case_execution_id 可选：只为抽屉取 evidence_refs 里已存的行段；
+    引用的快照与本 build 不一致时不会返回任何行号。
+    """
     if _me(request) is None:
         return JSONResponse({"error": "未登录"}, status_code=401)
-    p = reads.job_log(backend, build_id)
+    p = reads.job_log(backend, build_id, case_execution_id)
     if not p:
         return JSONResponse({"error": "该 build 无 console 快照"}, status_code=404)
     return p

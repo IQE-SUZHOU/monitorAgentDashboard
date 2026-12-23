@@ -136,10 +136,16 @@
 {% endfor %}</pre>
   {% endif %}
   <div class="evi-row">
-    <button id="log-btn" class="btn sm ghost" data-case="{{ e.case_execution_id }}">{{ _("查看日志摘录") }}</button>
+    <button class="btn sm" data-action="cell-open" data-suite="{{ e.suite_name }}"
+      data-case="{{ e.case_name }}" data-asic="{{ e.asic_name }}">{{ _("执行记录") }}</button>
+    {% if det.console_available %}
+    <button class="btn sm ghost" data-action="open-job-log" data-build="{{ det.build_id }}"
+      data-case-exec="{{ e.case_execution_id }}">{{ _("打开完整日志") }}</button>
+    {% endif %}
+    <button id="log-btn" class="btn sm ghost" data-case="{{ e.case_execution_id }}">{{ _("日志摘录") }}</button>
     {% for t in det.evidence %}<span class="tag{{ ' tag-mut' if t.availability != 'available' }}"
       title="{{ _("可用性") }}：{{ t.availability }} · {{ t.path }}">{{ t.label }}{% if t.availability != 'available' %} · {{ _("未归档") }}{% endif %}</span>{% endfor %}
-    <span class="sub">{{ _("采集自 Jenkins testReport / 控制台日志（保留对象）") }}</span>
+    <span class="sub">{{ _("采集自 Jenkins testReport / 控制台日志（保留对象）") }}{% if det.evidence_captured %} · {{ _("采集于") }} {{ det.evidence_captured }}{% endif %}</span>
   </div>
   <pre id="log-view" class="log-view hidden"></pre>
 </div>

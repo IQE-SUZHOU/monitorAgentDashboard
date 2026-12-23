@@ -324,6 +324,8 @@ Object.assign(DRAWER_DICT, {
   "无日志内容": "(no log content)",
   "可用性": "availability",
   "未归档": "not archived",
+  "本用例行段": "this case at lines",
+  "行段在显示范围外": "case lines outside the shown range",
 });
 document.addEventListener("click", async (ev) => {
   const btn = ev.target.closest('[data-action="open-job-log"]');
@@ -345,18 +347,32 @@ document.addEventListener("click", async (ev) => {
     if (e.key === "Escape") { closeDrawer(); document.removeEventListener("keydown", onEsc); }
   });
   try {
-    const res = await fetch("/api/job-log?build_id=" + encodeURIComponent(btn.dataset.build));
+    let url = "/api/job-log?build_id=" + encodeURIComponent(btn.dataset.build);
+    if (btn.dataset.caseExec) url += "&case_execution_id=" + encodeURIComponent(btn.dataset.caseExec);
+    const res = await fetch(url);
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
     const body = root.querySelector(".drawer-body");
+    const f = data.focus || null;
     body.className = "drawer-body log-body mono";
     body.innerHTML = (data.lines || []).length
-      ? data.lines.map((l) => `<div class="log-line ${esc(l.level)}">` +
+      ? data.lines.map((l) => `<div class="log-line ${esc(l.level)}` +
+          `${f && l.n >= f.line_start && l.n <= f.line_end ? " focus" : ""}">` +
           `<span class="ln">${l.n}</span>${esc(l.text)}</div>`).join("")
       : `<p class="tx-mut">${jtd("无日志内容")}</p>`;
     root.querySelector(".drawer-head h3").textContent = data.title || jtd("Jenkins 日志");
-    root.querySelector(".drawer-head .sub").textContent =
-      (data.sub || "") + (data.truncated ? " · " + jtd("已截断") : "");
+    const sub = (data.sub || "") + (data.truncated ? " · " + jtd("已截断") : "");
+    root.querySelector(".drawer-head .sub").textContent = f
+      ? `${sub} · ${jtd("本用例行段")} L${f.line_start}–L${f.line_end}`
+      : sub;
+    if (f) {
+      const hit = body.querySelector(".log-line.focus");
+      // 定位失败（如无 scrollIntoView）不该把已读到的日志弄没：只降级为不滚动
+      if (hit) {
+        try { hit.scrollIntoView({ block: "center" }); } catch (err) { /* 忽略 */ }
+      } else root.querySelector(".drawer-head .sub").textContent +=
+        " · " + jtd("行段在显示范围外");
+    }
   } catch (e) {
     root.querySelector(".drawer-body").innerHTML =
       `<p class="tx-err">${jtd("读取失败")}${e.message ? ": " + esc(e.message) : ""}</p>`;
@@ -416,11 +432,11 @@ document.addEventListener("click", (ev) => {
   }
 });
 
-// 矩阵页：只看失败开关（hidden input 承载 0/1 后提交表单）
+// 矩阵页：只看失败开关（开关在工具条上，用 form 属性挂回筛选表单）
 const mxFail = document.getElementById("mx-failed");
 mxFail?.addEventListener("change", () => {
   document.getElementById("mx-fail-hidden").value = mxFail.checked ? "1" : "0";
-  mxFail.closest("form").submit();
+  (mxFail.form || mxFail.closest("form")).submit();
 });
 
 // ---- 矩阵格子弹窗：本次执行 / 用例历史（对齐预览版 overlays.js modal） ----

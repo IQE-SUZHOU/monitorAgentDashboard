@@ -15,7 +15,7 @@
       {{ _("个用例×平台配置（用例数与执行次数分开计；红格数字 = 该配置失败执行记录数，含重跑）") }}</span>
   </div>
 
-  <form class="mx-filters" method="get">
+  <form class="mx-filters" id="mx-form" method="get">
     <label class="grow">{{ _("搜索") }}
       <input id="mx-search" type="search" placeholder="{{ _("用例名 / 平台 / OS / Build") }}"></label>
     <label>ASIC
@@ -32,12 +32,12 @@
         <option value="{{ o }}" {% if o == os_sel %}selected{% endif %}>{{ o }}</option>
         {% endfor %}
       </select></label>
-    <label class="switch"><input type="checkbox" id="mx-failed"
-      {% if fail_only %}checked{% endif %}><i></i>{{ _("只看失败") }}</label>
     <input type="hidden" name="fail" id="mx-fail-hidden" value="{{ 1 if fail_only else 0 }}">
   </form>
 
   <div class="mx-toolbar">
+    <label class="switch"><input type="checkbox" id="mx-failed" form="mx-form"
+      {% if fail_only %}checked{% endif %}><i></i>{{ _("只看失败") }}</label>
     <button class="btn sm ghost" type="button" data-action="mx-expand">{{ _("展开全部") }}</button>
     <button class="btn sm ghost" type="button" data-action="mx-collapse">{{ _("收起全部") }}</button>
     <div class="mx-legend">

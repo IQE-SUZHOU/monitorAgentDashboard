@@ -481,10 +481,34 @@ def case_detail(backend, case_execution_id):
         return None
     analysis = backend.latest_analysis_for_case(case_execution_id)
     review = backend.latest_review_for_case(case_execution_id)
+    cid = e.get("case_execution_id")
+    bid = backend.case_execution_build_id(cid)
+    snap = console_snapshot_for_build(backend, bid) if bid else None
     # 审查历史（全部，倒序）——访问层未暴露列表方法，经 dashboard 行拿 review 字段 + 说明
     return {"execution": e, "analysis": analysis, "review": review,
-            "evidence": evidence_tags(backend, e.get("case_execution_id"),
-                                      analysis)}
+            "evidence": evidence_tags(backend, cid, analysis),
+            # 完整日志入口（Job 级 console 快照）只有快照存在时才给，UI 因此不渲染空按钮
+            "build_id": bid,
+            "console_available": bool(snap),
+            "evidence_captured": _captured_label(backend, cid, snap)}
+
+
+def _captured_label(backend, case_execution_id, console_snap):
+    """证据采集时间：取真实源快照的 captured_at（console 优先，退回 junit）。
+    没有任何可用快照时返回 None —— 没有事实就不显示时间。"""
+    ts = (console_snap or {}).get("captured_at")
+    if ts is None:
+        bid = backend.case_execution_build_id(case_execution_id)
+        for fr in (backend.fetch_runs_for_build(bid) if bid else []):
+            for s in backend.source_snapshots(fr["fetch_run_id"], source_kind="junit"):
+                if s["availability_state"] == "available":
+                    ts = s.get("captured_at")
+                    break
+            if ts is not None:
+                break
+    if hasattr(ts, "strftime"):
+        return ts.strftime("%Y-%m-%d %H:%M UTC")
+    return str(ts)[:16] if ts else None
 
 
 # ---- 证据与 Job 级日志（console / artifact 源快照 + 保留对象） ----
@@ -536,11 +560,26 @@ def console_snapshot_for_build(backend, build_id):
     return None
 
 
-def job_log(backend, build_id):
+def _console_focus(backend, case_execution_id, snapshot_id):
+    """从该用例最新分析的 evidence_refs 里取 console 日志行段（灌数时写进库的真实行号）。
+    没有分析、或引用的不是这份 console 快照 → None（不猜行号）。"""
+    a = backend.latest_analysis_for_case(case_execution_id) or {}
+    for ref in (a.get("evidence_refs") or []):
+        if (ref.get("type") == "console_log"
+                and ref.get("source_snapshot_id") == snapshot_id
+                and ref.get("line_start") and ref.get("line_end")):
+            return {"line_start": int(ref["line_start"]),
+                    "line_end": int(ref["line_end"]),
+                    "excerpt": ref.get("excerpt")}
+    return None
+
+
+def job_log(backend, build_id, case_execution_id=None):
     """Job 级 Jenkins 控制台日志：console 快照 + 保留对象正文。
 
     返回 {"title","sub","lines":[{n,text,level}],"source_path","availability",
-          "truncated"}；没有 console 快照时返回 None（UI 因此不渲染按钮）。
+          "truncated","focus"}；没有 console 快照时返回 None（UI 因此不渲染按钮）。
+    `case_execution_id` 只用于取 evidence_refs 里已存好的行段，给抽屉做定位高亮。
     """
     b = backend.build_by_id(build_id)
     if not b:
@@ -548,6 +587,8 @@ def job_log(backend, build_id):
     snap = console_snapshot_for_build(backend, build_id)
     if not snap:
         return None
+    focus = (_console_focus(backend, case_execution_id, snap["source_snapshot_id"])
+             if case_execution_id else None)
     lines, more = read_blob(snap.get("blob_uri"))
     if lines is None:
         # 快照在但保留对象读不到：如实说明，不猜内容
@@ -556,7 +597,7 @@ def job_log(backend, build_id):
                 "sub": "保留对象不可读（blob_uri 缺失或文件不存在）",
                 "lines": [], "source_path": snap["source_path"],
                 "availability": "unknown", "truncated": False,
-                "snapshot_id": snap["source_snapshot_id"]}
+                "snapshot_id": snap["source_snapshot_id"], "focus": focus}
     return {"title": "Jenkins 日志 · %s #%d" % (b["job_full_name"], b["build_number"]),
             "sub": "来源 Jenkins 控制台日志（保留对象）",
             "lines": [{"n": i + 1, "text": t, "level": _line_level(t)}
@@ -564,7 +605,7 @@ def job_log(backend, build_id):
             "source_path": snap["source_path"],
             "availability": snap["availability_state"],
             "truncated": bool(more or snap.get("is_truncated")),
-            "snapshot_id": snap["source_snapshot_id"]}
+            "snapshot_id": snap["source_snapshot_id"], "focus": focus}
 
 
 def _evidence_label(kind, path):
