@@ -71,19 +71,23 @@ python3 -m venv .venv
 
 ```bash
 .venv/bin/python scripts/check_storage.py   # 17 项：写入→视图生效结果→读取链路→清理
+
+# 全路由冒烟（需先起服务与演示数据）：鉴权 / 页面路由 / JSON 接口取值 /
+# 中英渲染 / 前端 id 契约 / 审查闭环；写库的审查记录收尾自动清理
+.venv/bin/python scripts/smoke_routes.py
 ```
 
 ## 目录结构
 
 ```
 deploy/    数据库脚本（init-schema/init-extra/迁移）与启停脚本
-scripts/   演示数据灌入（seed_demo/seed_full/seed_users）与存储自检
+scripts/   演示数据灌入（seed_demo/seed_full/seed_users）、存储自检与全路由冒烟
 src/
   access/  访问层：StorageBackend 接口 + direct/api 两实现 + 配置
   app/     FastAPI 应用：路由、聚合口径、读取载荷、认证、i18n
   static/  CSS / JS
   templates/ Jinja2 模板
-tests/     预留（当前自检由 scripts/check_storage.py 承担）
+tests/     预留单元测试（自检见 scripts/check_storage.py 与 scripts/smoke_routes.py）
 ```
 
 ## 文档

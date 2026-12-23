@@ -84,19 +84,24 @@ volume): `./deploy/stop-db.sh --purge`.
 
 ```bash
 .venv/bin/python scripts/check_storage.py   # 17 checks: write → view effective result → read path → cleanup
+
+# Route/contract smoke (needs the server running and seeded demo data):
+# auth, every page route, JSON API status codes, zh/en rendering, frontend
+# id/class contracts, review loop; review rows it writes are deleted again
+.venv/bin/python scripts/smoke_routes.py
 ```
 
 ## Project layout
 
 ```
 deploy/    database scripts (init-schema/init-extra/migration) and start/stop scripts
-scripts/   demo data seeding (seed_demo/seed_full/seed_users) and storage self-check
+scripts/   demo data seeding (seed_demo/seed_full/seed_users), storage self-check and route smoke
 src/
   access/  storage layer: StorageBackend interface + direct/api implementations + config
   app/     FastAPI app: routes, aggregation rules, read payloads, auth, i18n
   static/  CSS / JS
   templates/ Jinja2 templates
-tests/     reserved (self-check currently lives in scripts/check_storage.py)
+tests/     reserved for unit tests (self-check lives in scripts/check_storage.py and scripts/smoke_routes.py)
 ```
 
 ## Documentation
