@@ -6,6 +6,7 @@
 """
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, RedirectResponse
@@ -20,10 +21,11 @@ from . import i18n
 from . import reads
 
 BASE = Path(__file__).resolve().parents[2]
+_STATIC_DIR = BASE / "src" / "static"
 templates = Jinja2Templates(directory=str(BASE / "src" / "templates"))
 
 app = FastAPI(title="monitorAgentDashboard")
-app.mount("/static", StaticFiles(directory=str(BASE / "src" / "static")), name="static")
+app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
 
 backend = None  # 启动时经 startup 初始化
 
@@ -52,11 +54,27 @@ def _tr(request):
     return lambda s: i18n.t(lang, s)
 
 
+@lru_cache(maxsize=1)
+def _assets_version():
+    """静态资源版本号：css/js 中最新的 mtime（改了样式/脚本浏览器不会再用旧缓存）。"""
+    mt = 0
+    for sub in ("css", "js"):
+        d = _STATIC_DIR / sub
+        if d.is_dir():
+            for f in d.rglob("*"):
+                if f.is_file():
+                    mt = max(mt, int(f.stat().st_mtime))
+    return mt
+
+
 def _tpl(request, name, ctx):
-    """模板渲染 + i18n 注入（_ / lang）。"""
+    """模板渲染 + i18n 注入（_ / lang）+ 静态资源版本号（防浏览器缓存旧 JS/CSS）。"""
     ctx = dict(ctx)
     ctx["_"] = _tr(request)
     ctx["lang"] = i18n.lang_of(request)
+    ctx["assets_v"] = _assets_version()
+    lc = reads.last_collect(backend) if backend is not None else None
+    ctx.setdefault("last_collect", lc.strftime("%Y-%m-%d %H:%M:%S") if lc else "—")
     return templates.TemplateResponse(request, name, ctx)
 
 
@@ -207,49 +225,68 @@ def api_heat_fails(request: Request, branch: str, dim: str = "ASIC",
             "date": d.isoformat(), "fails": items}
 
 
+@app.get("/api/cell-modal")
+def api_cell_modal(request: Request, build_id: int, suite: str, case: str,
+                   asic: str):
+    """矩阵格子弹窗：该配置在本批次内的全部执行 + 最新分析。"""
+    if _me(request) is None:
+        return JSONResponse({"error": "未登录"}, status_code=401)
+    p = reads.cell_modal(backend, build_id, suite, case, asic)
+    if not p:
+        return JSONResponse({"error": "配置不存在"}, status_code=404)
+    return p
+
+
 # ---- 页面：批次概览 ----
 
 @app.get("/run/{build_id}")
-def batch_page(request: Request, build_id: int):
+def batch_page(request: Request, build_id: int, f: str = "all", open: str = ""):
     me, redir = _need_login(request)
     if redir:
         return redir
     p = reads.batch_payload(backend, build_id)
     if not p:
         return JSONResponse({"error": "run not found"}, status_code=404)
-    return _tpl(request, "batch.html", {"me": me, "p": p})
+    # 下游 Job 筛选 chips + 超过 12 个默认折叠（需关注优先，对齐预览版 run.js）
+    flt = f if f in ("all", "abnormal", "running", "fail") else "all"
+    opened = open == "1"
+    cards = p["job_cards"]
+    if flt == "abnormal":
+        cards = [c for c in cards if c["abnormal"]]
+    elif flt == "running":
+        cards = [c for c in cards if c["status"] == "RUNNING"]
+    elif flt == "fail":
+        cards = [c for c in cards if c["fail_count"] > 0]
+    big = len(p["job_cards"]) > 12
+    shown, extra = cards, []
+    if big and not opened:
+        att = [c for c in cards if c["abnormal"] or c["status"] == "RUNNING"
+               or c["fail_count"] > 0]
+        base = att if att else cards
+        shown, extra = base[:12], base[12:]
+    return _tpl(request, "batch.html", {"me": me, "p": p, "build_id": build_id,
+                                        "flt": flt, "opened": opened, "big": big,
+                                        "shown": shown, "extra": extra,
+                                        "n_abn": sum(1 for c in p["job_cards"] if c["abnormal"]),
+                                        "n_run": sum(1 for c in p["job_cards"] if c["status"] == "RUNNING"),
+                                        "n_fail": sum(1 for c in p["job_cards"] if c["fail_count"] > 0)})
 
 
 # ---- 页面：测试矩阵 ----
 
 @app.get("/run/{build_id}/matrix")
-def matrix_page(request: Request, build_id: int):
+def matrix_page(request: Request, build_id: int, asic: str = "all",
+                os: str = "all", fail: str = "1"):
     me, redir = _need_login(request)
     if redir:
         return redir
-    p = reads.batch_payload(backend, build_id)
+    p = reads.matrix_payload(backend, build_id, asic_sel=asic, os_sel=os,
+                             fail_only=fail == "1")
     if not p:
         return JSONResponse({"error": "run not found"}, status_code=404)
-    # 组装 suites → cases → asic 列结构
-    suites = {}
-    asics_all = set()
-    for c in p["cells"].values():
-        s = c["suite"] or "?"
-        suites.setdefault(s, {})
-        suites[s].setdefault((c["case"], c["asic"]), c)
-        if c["asic"]:
-            asics_all.add(c["asic"])
-    asics = sorted(asics_all)
-    matrix = [{"suite": s,
-               "rows": [{"case": cname,
-                         "cells": {a: v for (cc, a), v in rows.items() if cc == cname}}
-                        for cname in sorted({k[0] for k in rows})]}
-              for s, rows in sorted(suites.items())]
-    trig = p["trigger"]
     return _tpl(request, "matrix.html",
-                                      {"me": me, "p": p, "matrix": matrix,
-                                       "asics": asics, "build_id": build_id,
-                                       "trig": trig})
+                {"me": me, "p": p, "build_id": build_id,
+                 "asic_sel": asic, "os_sel": os, "fail_only": fail == "1"})
 
 
 # ---- 页面：异常汇总 ----
@@ -262,21 +299,41 @@ def issues_page(request: Request, build_id: int):
     p = reads.batch_payload(backend, build_id)
     if not p:
         return JSONResponse({"error": "run not found"}, status_code=404)
-    # 失败配置补充最新分析摘要（供异常汇总展示判断依据）
+    # 失败配置补充最新分析摘要 + 最新执行的报错/审查信息（供异常汇总展示）
     failed = []
     for c in p["failed_cells"]:
-        latest_execs = list(c["latest"].values())
-        latest_execs.sort(key=lambda e: e["execution_id"], reverse=True)
+        latest_execs = sorted(c["latest"].values(),
+                              key=lambda e: e["execution_id"], reverse=True)
         analysis = None
         for e in latest_execs:
             a = backend.latest_analysis_for_case(e["execution_id"])
             if a:
                 analysis = a
                 break
-        failed.append({"cell": c, "analysis": analysis})
+        last = latest_execs[0] if latest_execs else {}
+        human = (last.get("effective") and
+                 agg.map_status(last.get("effective")) == "fail" and
+                 agg.map_status(last.get("result")) != "fail")
+        failed.append({"cell": c, "analysis": analysis,
+                       "error": last.get("error"),
+                       "human": human, "reviewer": last.get("reviewer"),
+                       "blocking": any(e.get("blocking") == "Blocking"
+                                       for e in latest_execs)})
     return _tpl(request, "issues.html",
-                                      {"me": me, "p": p, "failed": failed,
-                                       "build_id": build_id})
+                {"me": me, "p": p, "failed": failed, "build_id": build_id})
+    latest = rows[-1]
+    det = reads.case_detail(backend, latest["case_execution_id"])
+    # 视图（上游口径）不含 execution_started_at，从原始执行行补上
+    raw_exec = det.get("execution") or {}
+    if raw_exec.get("execution_started_at"):
+        latest["execution_started_at"] = raw_exec["execution_started_at"]
+    return _tpl(request, "case.html",
+                                      {"me": me, "det": det, "history": rows,
+                                       # 执行信息块用视图行（含 effective_result/build_id），
+                                       # det.execution 是原始表行（无这两列）
+                                       "latest": latest,
+                                       "build_id": build_id, "suite": suite,
+                                       "case": case, "asic": asic})
 
 
 # ---- 页面：失败详情 ----

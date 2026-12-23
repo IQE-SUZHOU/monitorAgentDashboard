@@ -12,6 +12,7 @@
 - 报告缺失 = 构建已完成（非 building）且该构建全部采集批次中无 available 的 junit 快照；
 - notrun 不存在（D9）：矩阵只渲染有执行记录的格子。
 """
+import time
 from datetime import datetime, timedelta, timezone
 
 from . import aggregation as agg
@@ -35,6 +36,27 @@ def _status_of_build(build):
     return (build.get("build_result") or "UNKNOWN")
 
 
+_COLLECT_TTL = 60  # 秒：顶栏"最近采集"进程内缓存（数据是周期性采集的，不必每页查库）
+_collect_cache = {"at": 0.0, "value": None}
+
+
+def last_collect(backend):
+    """顶栏"最近采集"：近 14 天内最新 Trigger 构建的 started_at（全局口径）。"""
+    now = time.monotonic()
+    if _collect_cache["value"] is not None and now - _collect_cache["at"] < _COLLECT_TTL:
+        return _collect_cache["value"]
+    today = datetime.now(timezone.utc).date()
+    start = datetime.combine(today - timedelta(days=14), datetime.min.time(), tzinfo=timezone.utc)
+    val = None
+    for b in backend.builds(trigger_only=True, date_from=start):
+        sa = b.get("started_at")
+        if sa and (val is None or sa > val):
+            val = sa
+    _collect_cache["at"] = now
+    _collect_cache["value"] = val
+    return val
+
+
 def batch_payload(backend, trigger_build_id):
     """批次（Trigger）页载荷。"""
     trig = backend.build_by_id(trigger_build_id)
@@ -48,14 +70,15 @@ def batch_payload(backend, trigger_build_id):
     cells = agg.compute_cells(rows, running_build_ids=running_ids)
     stats = agg.batch_stats(cells)
 
-    # 下游 Job 卡片：每个 build 的通过/失败（执行口径）+ 是否报告缺失
+    # 下游 Job 卡片：每个 build 的通过/失败（执行口径，含重跑，机器原始状态）+ 报告缺失
     job_cards = []
     missing_reports = []
     job_anomalies = []
     for d in downs:
         d_rows = [r for r in rows if r["build_id"] == d["build_id"]]
-        p = sum(1 for r in d_rows if agg.map_status(r["effective_result"]) == "pass")
-        f = sum(1 for r in d_rows if agg.map_status(r["effective_result"]) == "fail")
+        # 执行口径：机器原始 PASS/FAIL 条数（含重跑、跨全部 OS）
+        p = sum(1 for r in d_rows if agg.map_status(r["case_status"]) == "pass")
+        f = sum(1 for r in d_rows if agg.map_status(r["case_status"]) == "fail")
         # 报告缺失判定：构建完成 + 全部采集批次无 available junit 快照
         has_junit = False
         for fr in backend.fetch_runs_for_build(d["build_id"]):
@@ -64,25 +87,49 @@ def batch_payload(backend, trigger_build_id):
                 has_junit = True
                 break
         status = _status_of_build(d)
+        # Job 异常：存在 completed 的 JOB 级分析（Agent 判定环境/执行异常）
+        done_a = [a for a in backend.build_analyses(d["build_id"])
+                  if a["analysis_status"] == "completed"]
+        abnormal = done_a[0] if done_a else None
         card = {"build_id": d["build_id"], "job": d["job_full_name"],
                 "build_number": d["build_number"], "status": status,
                 "pass_count": p, "fail_count": f, "exec_count": len(d_rows),
                 "duration_ms": d.get("duration_ms"), "started_at": d.get("started_at"),
+                "os_list": sorted({r["os_name"] for r in d_rows if r["os_name"]}),
+                "asics": sorted({r["asic_name"] for r in d_rows if r["asic_name"]}),
+                "abnormal": abnormal,
                 "missing_report": (status != "RUNNING" and not has_junit)}
         job_cards.append(card)
         if card["missing_report"]:
             missing_reports.append(card)
-        # Job 异常：存在 completed 的 JOB 级分析（Agent 判定环境/执行异常）
-        job_analyses = backend.build_analyses(d["build_id"])
-        done = [a for a in job_analyses if a["analysis_status"] == "completed"]
-        if done:
-            a = done[0]
-            job_anomalies.append({"card": card, "summary": a.get("summary"),
-                                  "stage": a.get("failure_stage"),
-                                  "next_action": a.get("next_action")})
+        if abnormal:
+            job_anomalies.append({"card": card, "summary": abnormal.get("summary"),
+                                  "stage": abnormal.get("failure_stage"),
+                                  "next_action": abnormal.get("next_action")})
 
-    # 失败配置（配置口径，生效结果）
+    # 批次级统计（对齐预览版 runStats）：配置口径生效结果 + 阻塞/放行/缺失
     failed_cells = [c for c in cells.values() if c["status"] == "fail"]
+    blocked = waived = 0
+    for c in cells.values():
+        last = list(c["latest"].values())
+        eff = [agg.map_status(e["effective"]) for e in last]
+        mach = [agg.map_status(e["result"]) for e in last]
+        if "fail" in eff:
+            if any(e.get("blocking") == "Blocking" for e in last):
+                blocked += 1
+        elif "fail" in mach and "pass" in eff:
+            waived += 1
+    running_jobs = sum(1 for c in job_cards if c["status"] == "RUNNING")
+    st = {"total": len(job_cards), "done": len(job_cards) - running_jobs,
+          "running": running_jobs, "abnormal": len(job_anomalies),
+          "failed": len(failed_cells), "blocking": blocked, "waived": waived,
+          "missing": len(missing_reports)}
+    # 最近采集时间：下游 build 的 fetch_run 最新 started_at
+    collect_at = None
+    for d in downs:
+        for fr in backend.fetch_runs_for_build(d["build_id"]):
+            if collect_at is None or (fr.get("started_at") and fr["started_at"] > collect_at):
+                collect_at = fr.get("started_at")
     return {
         # D11 落地上游字段：kernel_branch / kernel_osdb_build_id / kernel_commit_id
         "trigger": {"build_id": trig["build_id"], "build_number": trig["build_number"],
@@ -95,10 +142,141 @@ def batch_payload(backend, trigger_build_id):
         "job_cards": job_cards,
         "cells": cells,
         "stats": stats,
+        "run_stats": st,
+        "collect_at": collect_at,
         "missing_reports": missing_reports,
         "job_anomalies": job_anomalies,
         "failed_cells": failed_cells,
     }
+
+
+def cell_modal(backend, build_id, suite, case, asic):
+    """矩阵格子弹窗载荷：该配置在本批次内的全部执行 + 最新分析。"""
+    downs = backend.downstream_builds(build_id)
+    ids = [build_id] + [d["build_id"] for d in downs]
+    rows = backend.dashboard_rows(build_ids=ids, suite_name=suite,
+                                  case_name=case, asic_name=asic)
+    if not rows:
+        return None
+    rows.sort(key=lambda r: r["case_execution_id"])
+    out = []
+    for r in rows:
+        raw = backend.case_execution(r["case_execution_id"]) or {}
+        out.append({
+            "case_execution_id": r["case_execution_id"],
+            "job": r["job_full_name"], "build_number": r["build_number"],
+            "os": r["os_name"], "sku": r.get("sku_name"),
+            "device": r.get("device_name"),
+            "started_at": raw.get("execution_started_at"),
+            "duration_sec": raw.get("duration_seconds"),
+            "result": r["case_status"], "effective": r["effective_result"],
+            "reviewed": r.get("reviewed_result"),
+            "reviewer": r.get("reviewer_id"),
+            "blocking": r.get("blocking_decision"),
+            "error": r.get("error_details") or raw.get("error_details"),
+        })
+    analysis = backend.latest_analysis_for_case(out[-1]["case_execution_id"]) \
+        if out else None
+    return {"suite": suite, "case": case, "asic": asic, "build_id": build_id,
+            "execs": out,
+            "analysis": analysis and {"summary": analysis.get("summary"),
+                                      "stage": analysis.get("failure_stage"),
+                                      "next_action": analysis.get("next_action")}}
+
+
+def matrix_payload(backend, build_id, asic_sel="all", os_sel="all",
+                   fail_only=False):
+    """测试矩阵载荷（对齐预览版 matrix.js）：套件聚合行 + 用例行。
+
+    - OS 维筛选：execs 按 os 过滤后重算生效状态（含重跑计数 n）；
+    - ASIC 维：列选择（all = 全部 ASIC）；
+    - 只看失败：仅保留任一列生效 fail 的用例；
+    - 套件聚合优先级：fail > running > pass > notrun（数据无用例级 missing）。
+    """
+    p = batch_payload(backend, build_id)
+    if not p:
+        return None
+    cells = p["cells"]
+    asics_all = sorted({c["asic"] for c in cells.values() if c["asic"]})
+    oses_all = sorted({e["os"] for c in cells.values() for e in c["execs"]
+                       if e["os"]})
+    cols = asics_all if asic_sel == "all" or asic_sel not in asics_all \
+        else [asic_sel]
+
+    def view(c):
+        execs = c["execs"] if os_sel == "all" or os_sel not in oses_all \
+            else [e for e in c["execs"] if e["os"] == os_sel]
+        if not execs:
+            return {"st": "notrun", "n": 0, "execs": []}
+        eff = [agg.map_status(e["effective"]) for e in execs]
+        if any(e["running"] for e in execs):
+            st = "running"
+        elif "fail" in eff:
+            st = "fail"
+        elif "pass" in eff:
+            st = "pass"
+        elif eff and all(s == "skip" for s in eff):
+            st = "skip"
+        else:
+            st = "unknown"
+        return {"st": st, "n": eff.count("fail"), "execs": execs}
+
+    suites = {}
+    for c in cells.values():
+        suites.setdefault(c["suite"] or "?", {})[(c["case"], c["asic"])] = c
+    out = []
+    for sname in sorted(suites):
+        cases = sorted({k[0] for k in suites[sname]})
+        rows = []
+        for cname in cases:
+            rowcells = {}
+            for a in cols:
+                c = suites[sname].get((cname, a))
+                rowcells[a] = view(c) if c else {"st": "notrun", "n": 0,
+                                                 "execs": []}
+            rows.append({"case": cname, "cells": rowcells})
+        if fail_only:
+            rows = [r for r in rows
+                    if any(v["st"] == "fail" for v in r["cells"].values())]
+        if not rows:
+            continue
+        marks = {}
+        for a in cols:
+            st, n = "notrun", 0
+            for r in rows:
+                v = r["cells"][a]
+                if v["st"] == "fail":
+                    st, n = "fail", n + v["n"]
+                elif st != "fail":
+                    if v["st"] == "running":
+                        st = "running"
+                    elif v["st"] == "pass" and st != "running":
+                        st = "pass"
+            marks[a] = {"st": st, "n": n}
+        out.append({"suite": sname, "rows": rows, "marks": marks,
+                    "case_count": len(rows),
+                    "fail_cases": sum(1 for r in rows
+                                      if any(v["st"] == "fail"
+                                             for v in r["cells"].values()))})
+    fail = blocking = pass_n = 0
+    for c in cells.values():
+        v = view(c)
+        if v["st"] == "fail":
+            fail += 1
+            if any(e.get("blocking") == "Blocking" for e in v["execs"]):
+                blocking += 1
+        elif v["st"] == "pass":
+            pass_n += 1
+    return {"cols": cols, "asics": asics_all, "oses": oses_all,
+            "suites": out,
+            "run_stats": p["run_stats"], "collect_at": p["collect_at"],
+            "missing_reports": p["missing_reports"],
+            "job_anomalies": p["job_anomalies"],
+            "summary": {"fail": fail, "blocking": blocking, "pass": pass_n,
+                        "missing": 0,
+                        "execs": sum(len(c["execs"]) for c in cells.values()),
+                        "configs": len(cells)},
+            "trigger": p["trigger"], "stats": p["stats"]}
 
 
 def _day_rows(backend, day):

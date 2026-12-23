@@ -60,6 +60,9 @@ def compute_cells(rows, running_build_ids=frozenset()):
             "duration_sec": r.get("duration_seconds"),
             "result": r["case_status"],                       # 机器原始
             "effective": r["effective_result"],                 # 生效（审查调整后）
+            "blocking": r.get("blocking_decision"),             # 审查阻塞标记
+            "reviewer": r.get("reviewer_id"),                   # 最近审查人
+            "error": r.get("error_details"),                    # 原始报错
             "running": r["build_id"] in running_build_ids,
             "summary": r.get("summary"),
         })
