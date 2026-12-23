@@ -8,6 +8,10 @@ venv/
 # 环境与密钥（本地配置不入库）
 .env
 .env.*
+deploy/secrets.env
+
+# CI/CD 构建状态（build_image.sh 产出，供 deploy_image.sh 取用，不入库）
+deploy/.last_build
 
 # 日志与临时文件
 *.log

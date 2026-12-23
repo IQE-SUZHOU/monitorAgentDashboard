@@ -1,0 +1,217 @@
+// monitorAgentDashboard_deploy-image · v1
+//
+// 职责：把一个**已经在 Harbor 里的镜像**部署到 k8s（namespace monitor-agent）。
+// 不构建镜像（那是 monitorAgentDashboard_build-image 的事）。部署完盯到 Pod Ready
+// 并打 /healthz 验收；失败给出用旧 tag 回滚的具体命令。
+//
+// 部署范围（务必先看）：
+//   * 命名空间 monitor-agent，Deployment monitoragent-dashboard，Service NodePort
+//     （默认 30105）。不碰其它命名空间/工作负载。
+//   * 数据库：infra-database 的共享 postgres，库 monitoragent（独立 role）。
+//     SETUP=true（默认）时幂等建 role/库/表并执行 schema SQL；回滚时关掉（SETUP=false）
+//     就更保守：只换镜像与清单，不碰数据和口令。
+//
+// 安全闸门：MODE=deploy 必须同时 CONFIRM=yes，否则本任务直接拒绝 —— 给「手滑点
+// Build」和「自动化误触发」兜底。build job 自动触发时由对方显式带上 CONFIRM=yes。
+//
+// 编排约束（实测，照做勿改）：
+//   * agent 只能用 built-in：jsd_key 只挂在 controller pod 上。
+//   * pod 里没有 kubectl/项目目录，一切真实工作经 $SSHCMD $JSD 到 jsd 上跑。
+//   * 部署要盯 rollout + 验收，耗时可能几分钟，ssh 长连接会被掐 → 远端 nohup 落盘
+//     + 轮询日志里的 ##RC= 标记。
+//   * sh 步骤一律单引号 Groovy 字符串（零插值），变量靠 environment{}/参数 以 shell
+//     环境变量传递；本文件全文不用反斜杠（Groovy 八进制转义坑）。
+//   * GitHub 私有仓库：token 只存 jsd ~/.github_tokens，远端用 git credential.helper
+//     运行时注入，不进 Jenkins/日志/.git（报错经 sed 遮蔽）。
+//
+// 源文件：deploy/jenkins/monitorAgentDashboard_deploy-image.jenkinsfile（本任务配置与它保持一致）
+
+pipeline {
+  agent { label 'built-in' }
+
+  parameters {
+    choice(name: 'MODE', choices: ['status', 'dry-run', 'deploy'],
+           description: 'status=只看现状（默认，安全）；dry-run=渲染清单+kubectl diff（只读）；deploy=真部署（必须再填 CONFIRM=yes）')
+    string(name: 'IMAGE_TAG', defaultValue: '',
+           description: '要部署的镜像 tag（构建段结尾打印的 ##TAG=）。MODE≠status 时必填。回滚就是把上一个 tag 再部署一次（并把 SETUP 关掉）')
+    string(name: 'CONFIRM', defaultValue: '',
+           description: '只有填 yes，MODE=deploy 才会真执行；否则本任务拒绝。这是防误触集群的闸门')
+    booleanParam(name: 'SETUP', defaultValue: true,
+           description: 'true = 一并做建库建表、写 Secret（首次或口令变了要开；幂等）；false = 只换镜像与清单，回滚时更保守')
+    string(name: 'BRANCH', defaultValue: 'main',
+           description: '取哪条分支的 deploy/k8s 清单（清单和镜像要同一代，否则环境变量会跟代码错位）。默认 main')
+    string(name: 'GIT_URL', defaultValue: 'https://github.com/IQE-SUZHOU/monitorAgentDashboard.git',
+           description: '仓库地址（私有仓库；token 由 jsd ~/.github_tokens 自动注入）')
+    string(name: 'LOCAL_REPO', defaultValue: '',
+           description: '非空 = 用 jsd 上这个已有克隆里的清单部署（开发期分支还没 push 时用；只读，不 fetch/checkout/clean）')
+    string(name: 'NOTE', defaultValue: '',
+           description: '备注，只写进构建描述，方便事后追溯是谁/为什么部署的')
+  }
+
+  environment {
+    JSD = 'amd@172.31.1.15'
+    KEY = '/var/jenkins_home/.ssh/jsd_key'
+    SSHCMD = "ssh -i ${KEY} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=15"
+    // Jenkins CI 专用克隆（与 build job 的克隆分开，两个 job 不抢同一棵树）
+    WS = '/home/amd/jenkins_ws/monitorAgentDashboard-deploy'
+    NS = 'monitor-agent'
+    NODE_PORT = '30105'
+    UI = 'http://172.31.0.3:30105'
+  }
+
+  options {
+    timestamps()
+    disableConcurrentBuilds()
+    timeout(time: 1, unit: 'HOURS')
+    buildDiscarder(logRotator(numToKeepStr: '300', artifactNumToKeepStr: '20', daysToKeepStr: '14'))
+  }
+
+  stages {
+
+    stage('0. 前置检查与安全闸门') {
+      steps {
+        script {
+          currentBuild.description = "MODE=${params.MODE}" + (params.IMAGE_TAG ? " IMAGE_TAG=${params.IMAGE_TAG}" : '') + (params.NOTE ? " | ${params.NOTE}" : '')
+        }
+        sh '''#!/bin/bash
+        set -uo pipefail
+        # 参数只允许安全字符：它们会被拼进远端命令，脏字符既是 bug 也是注入面
+        case "${BRANCH:-}"     in ''|*[!A-Za-z0-9._/-]*) echo "✗ BRANCH 非法：[BRANCH=${BRANCH:-}]"; exit 2;; esac
+        case "${GIT_URL:-}"    in *[!A-Za-z0-9._/:@-]*)  echo "✗ GIT_URL 非法：[GIT_URL=${GIT_URL:-}]"; exit 2;; esac
+        case "${LOCAL_REPO:-}" in *[!A-Za-z0-9._/-]*)    echo "✗ LOCAL_REPO 非法：[LOCAL_REPO=${LOCAL_REPO:-}]"; exit 2;; esac
+        case "${IMAGE_TAG:-}"  in *[!A-Za-z0-9._-]*)     echo "✗ IMAGE_TAG 含非法字符（只允许字母数字 . _ -）：[IMAGE_TAG=${IMAGE_TAG:-}]"; exit 2;; esac
+        # 部署闸门：deploy 必须 CONFIRM=yes。status/dry-run 是只读的，不拦
+        if [ "${MODE:-status}" = "deploy" ] && [ "${CONFIRM:-}" != "yes" ]; then
+          echo "✗ MODE=deploy 但 CONFIRM 不是 yes —— 已拒绝，集群一个字节都没动。"
+          echo "  确认要上线就 CONFIRM=yes 重跑；只想看会改什么就 MODE=dry-run。"
+          exit 2
+        fi
+        if [ "${MODE:-status}" != "status" ] && [ -z "${IMAGE_TAG:-}" ]; then
+          echo "✗ MODE=${MODE} 需要 IMAGE_TAG（构建段的 ##TAG=；回滚用旧 tag）"; exit 2
+        fi
+
+        $SSHCMD $JSD "test -x /usr/local/bin/kubectl && echo 'jsd: kubectl ok'" || { echo "✗ jsd 缺 kubectl"; exit 2; }
+
+        # 现状锚点：部署前把当前状态钉进日志（回滚要对着它，别指望 rollout undo）
+        echo "== ${NS} 现状（部署前回滚锚点）"
+        $SSHCMD $JSD "kubectl get ns ${NS} -o name >/dev/null 2>&1 && kubectl -n ${NS} get deploy -o custom-columns=NAME:.metadata.name,READY:.status.readyReplicas,IMAGE:.spec.template.spec.containers[0].image || echo 'namespace ${NS} 还不存在（首次部署前正常，SETUP 会建）'"
+        echo "== Harbor 现有 tag（monitoragent/dashboard）"
+        $SSHCMD $JSD 'set -a; . "$HOME/.secrets/monitoragent.env" 2>/dev/null || true; set +a; curl -s -g --noproxy "*" -m 10 ${HARBOR_USER:+-u "$HARBOR_USER:$HARBOR_PASS"} "http://172.31.0.3:7777/v2/monitoragent/dashboard/tags/list" 2>/dev/null || echo "   （查不到：无凭据或仓库还没镜像）"'
+        echo
+        '''
+      }
+    }
+
+    stage('1. 取码（拿 deploy/k8s 清单）') {
+      steps {
+        sh '''#!/bin/bash
+        set -uo pipefail
+        cat > remote_fetch.sh <<'RBODY'
+set -uo pipefail
+if [ -n "${LOCAL_REPO:-}" ]; then
+  test -d "$LOCAL_REPO/.git" || { echo "✗ LOCAL_REPO 不是 git 工作区：$LOCAL_REPO"; exit 2; }
+  echo "用本机已有克隆：$LOCAL_REPO（只读：不 fetch/checkout/clean）"
+  echo "##SRC=$LOCAL_REPO"
+else
+  mkdir -p "$SRC"
+  [ -d "$SRC/.git" ] || git -C "$SRC" init -q
+  GH_TOKEN="$(grep '^export GITHUB_TOKEN=' "$HOME/.github_tokens" 2>/dev/null | cut -d'"' -f2 | head -1)"
+  [ -n "$GH_TOKEN" ] || { echo "✗ 从 ~/.github_tokens 解析不到 GITHUB_TOKEN"; exit 2; }
+  export GH_TOKEN
+  HELPER='!f() { echo username=x-oauth-basic; echo "password=$GH_TOKEN"; }; f'
+  if ! git -C "$SRC" -c credential.helper="$HELPER" fetch --depth=1 "$GIT_URL" "$BRANCH" 2>fetch_err.txt; then
+    echo "✗ fetch 失败："; sed "s/${GH_TOKEN}/***/g" fetch_err.txt | tail -5; exit 2
+  fi
+  rm -f fetch_err.txt
+  git -C "$SRC" checkout -q -f FETCH_HEAD
+  git -C "$SRC" clean -qfdx
+  echo "##SRC=$SRC"
+fi
+test -f "$SRC/deploy/deploy_image.sh"     || { echo "✗ 缺 deploy/deploy_image.sh（这个分支还没有部署脚本）"; exit 3; }
+test -f "$SRC/deploy/k8s/20-dashboard.yaml" || { echo "✗ 缺 deploy/k8s/20-dashboard.yaml"; exit 3; }
+test -f "$SRC/deploy/k8s/10-namespace.yaml" || { echo "✗ 缺 deploy/k8s/10-namespace.yaml"; exit 3; }
+echo "##SHA=$(git -C "$SRC" rev-parse --short HEAD 2>/dev/null || echo nogit)"
+RBODY
+        set +e
+        # 动态值都已在 stage 0 过字符集校验（无引号/空格/分号），单引号包裹安全
+        OUT=$($SSHCMD $JSD "SRC='$WS' BRANCH='$BRANCH' GIT_URL='$GIT_URL' LOCAL_REPO='${LOCAL_REPO:-}' bash -s" < remote_fetch.sh 2>&1)
+        FRC=$?
+        set -uo pipefail
+        echo "$OUT"
+        [ "$FRC" = 0 ] || { echo "✗ 取码失败 rc=$FRC"; exit 1; }
+        echo "$OUT" | grep -a '^##SRC=' | tail -1 | cut -d= -f2- > .src
+        echo "$OUT" | grep -a '^##SHA=' | tail -1 | cut -d= -f2- > .sha
+        [ -s .src ] && [ -s .sha ] || { echo "✗ 取码输出契约破坏（无 ##SRC=/##SHA=）"; exit 1; }
+        echo "清单来源：$(cat .src) @ $(cat .sha)"
+        '''
+      }
+    }
+
+    stage('2. 执行部署脚本') {
+      steps {
+        sh '''#!/bin/bash
+        set -uo pipefail
+        SRC=$(cat .src)
+        LOG=/tmp/mad_deploy_${BUILD_NUMBER}.log
+        RS=/tmp/mad_deploy_${BUILD_NUMBER}.sh
+        SETUP_FLAG=$([ "${SETUP}" = "true" ] && echo 1 || echo 0)
+        cat > remote_deploy.sh <<'RBODY'
+set -uo pipefail
+cd "$SRC" || exit 2
+bash deploy/deploy_image.sh
+echo "##RC=$?"
+RBODY
+        $SSHCMD $JSD "cat > $RS" < remote_deploy.sh
+        # 远端 nohup 落盘：本步 ssh 断了也不影响部署；靠日志里的 ##RC= 判完成
+        # 脚本先落成文件再后台跑（bash -s 走 stdin 会在 ssh 关闭后被截断，不能用）
+        # 动态值都已在 stage 0 过字符集校验（无引号/空格/分号），单引号包裹安全
+        $SSHCMD $JSD "SRC='$SRC' MODE='${MODE:-status}' IMAGE_TAG='${IMAGE_TAG:-}' SETUP='$SETUP_FLAG' CONFIRM='${CONFIRM:-}' NS='$NS' NODE_PORT='$NODE_PORT' UI='$UI' setsid nohup bash $RS > $LOG 2>&1 < /dev/null & echo started"
+        echo "远端日志：jsd:$LOG（ssh 断了也能去 jsd 上 tail）"
+        RC=124
+        for i in $(seq 1 200); do
+          OUT=$($SSHCMD $JSD "grep -a '^##RC=' $LOG 2>/dev/null | tail -1; echo ---; tail -2 $LOG 2>/dev/null")
+          echo "[$i] ${OUT}"
+          if echo "$OUT" | grep -q '^##RC='; then
+            RC=$(echo "$OUT" | grep -a '^##RC=' | tail -1 | cut -d= -f2 | tr -dc '0-9')
+            break
+          fi
+          sleep 15
+        done
+        # 拉全量日志归档（Jenkins 控制台只留摘要，排查靠它）
+        $SSHCMD $JSD "cat $LOG" > deploy.log 2>/dev/null || true
+        echo "##RC=$RC" >> deploy.log
+        if [ "$RC" != "0" ]; then
+          echo "✗ 部署失败 rc=$RC（124 = 轮询超时，远端可能还在跑，去 jsd 上看 $LOG）"
+          tail -50 deploy.log
+          echo "若集群被改到一半：用本日志开头「现状」段的旧 tag 回滚（MODE=deploy CONFIRM=yes SETUP=false IMAGE_TAG=旧tag）"
+          exit 1
+        fi
+        grep -a '^##' deploy.log | tail -6 || true
+        echo "部署完成（rc=0）。验收细节见 deploy.log 第 6 段"
+        '''
+      }
+    }
+
+    stage('3. 部署后状态') {
+      when { expression { params.MODE == 'deploy' } }
+      steps {
+        sh '''#!/bin/bash
+        set -uo pipefail
+        echo "== ${NS} 部署后状态"
+        $SSHCMD $JSD "kubectl -n ${NS} get pods -l app=monitoragent-dashboard -o wide"
+        echo "== healthz：$($SSHCMD $JSD "curl -s --noproxy '*' -m 10 ${UI}/healthz || echo 连不上")"
+        echo "UI：${UI}/（演示账号见仓库 README：amd/admin123 等）"
+        '''
+      }
+    }
+  }
+
+  post {
+    success {
+      echo "✅ ${params.MODE} 完成。真上线后如需回退：MODE=deploy CONFIRM=yes SETUP=false IMAGE_TAG=旧tag（旧 tag 见本次日志开头的「现状」段；回滚 = 把旧 tag 再部署一次）"
+    }
+    failure {
+      echo '❌ 失败：看归档的 deploy.log。若集群被改到一半，用日志开头记录的旧 tag 回滚：MODE=deploy CONFIRM=yes SETUP=false IMAGE_TAG=旧tag'
+    }
+  }
+}

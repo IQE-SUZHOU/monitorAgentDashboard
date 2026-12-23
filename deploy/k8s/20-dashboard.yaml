@@ -1,0 +1,100 @@
+# monitorAgentDashboard 部署清单模板 —— 由 deploy/deploy_image.sh 渲染：
+#   __IMAGE__     → 172.31.0.3:7777/monitoragent/dashboard:<tag>（构建段产出，勿手改）
+#   __NODE_PORT__ → NodePort（默认 30105）
+# 直接 kubectl apply 本文件会因占位符失败，这是故意的：清单只从 deploy_image.sh 走。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: monitoragent-dashboard
+  namespace: monitor-agent
+  labels:
+    app: monitoragent-dashboard
+spec:
+  replicas: 1
+  # 单副本 + 会话在库里：Recreate 最干净（新 Pod Ready 前旧 Pod 已停，失败=短暂中断）
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: monitoragent-dashboard
+  template:
+    metadata:
+      labels:
+        app: monitoragent-dashboard
+    spec:
+      # 只调度到「实测能从 172.31.0.3:7777 拉镜像」的节点（与 aitest 同款约束）。
+      # 实测教训（2026-12-23）：d-001-g2-gfx1151 带 registry-ready 标签但 containerd
+      # 缺 plain-HTTP 配置，拉 Harbor 镜像报 "server gave HTTP response to HTTPS client"；
+      # 双标签（registry-ready+nfs-ready）筛出的节点（jsd / dell-r7625）实测可拉。
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: ai.test/registry-ready
+                    operator: In
+                    values: ["true"]
+                  - key: ai.test/nfs-ready
+                    operator: In
+                    values: ["true"]
+      imagePullSecrets:
+        - name: harbor-pull
+      containers:
+        - name: dashboard
+          image: __IMAGE__
+          ports:
+            - name: http
+              containerPort: 8767
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: monitoragent-db
+                  key: DATABASE_URL
+            - name: STORAGE_BACKEND
+              value: "direct"
+            # TRIGGER_JOB_NAMES 留空 = 不按名单识别 Trigger（trigger_run_id 字段可用时优先它）
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 6
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 6
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            allowPrivilegeEscalation: false
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: monitoragent-dashboard
+  namespace: monitor-agent
+  labels:
+    app: monitoragent-dashboard
+spec:
+  type: NodePort
+  selector:
+    app: monitoragent-dashboard
+  ports:
+    - name: http
+      port: 8767
+      targetPort: http
+      nodePort: __NODE_PORT__

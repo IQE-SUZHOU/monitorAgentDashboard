@@ -1,0 +1,256 @@
+// monitorAgentDashboard_build-image · v1
+//
+// 职责：轮询 GitHub 仓库目标分支（默认 main）的变动 → 有变动就构建镜像并推送
+// Harbor（项目 monitoragent）→ 成功后自动触发 monitorAgentDashboard_deploy-image 部署。
+// 本任务自己从不碰 k8s（部署归 deploy job，两边不抢集群）。
+//
+// 为什么构建逻辑在仓库 deploy/build_image.sh 里：tag 规则、镜像内自检、推送账号防呆
+// 都只有那一份出处；pipeline 只做「变动检测 → 取码 → 在 jsd 上跑那个脚本 → 汇报」，
+// CI 跑的路径和人工跑的路径是同一条，不会出现两套逻辑漂移。
+//
+// 编排约束（实测，照做勿改）：
+//   * agent 只能用 built-in：jsd_key 只挂在 controller pod 上，agent any 会调度到没私钥的节点。
+//   * pod 里没有 docker/git/kubectl/项目目录，一切真实工作都要经 $SSHCMD $JSD 到 jsd 上跑。
+//   * docker build 要几分钟，ssh 长连接会被掐 → 远端 nohup 落盘 + 轮询日志里的 ##RC= 标记。
+//   * sh 步骤一律用单引号 Groovy 字符串（零插值）：所有变量靠 environment{}/参数 以 shell
+//     环境变量传递。${USE:-?} 这类 bash 语法放进可插值的 Groovy 字符串会编译报错，
+//     单引号字符串则原样交给 shell，两边不打架。
+//   * 本文件全文不用反斜杠：Groovy 会把单反斜杠+数字解析成八进制转义（产出 NUL 字符，AST 直接炸）。
+//   * GitHub 是私有仓库：token 只存 jsd 的 ~/.github_tokens；远端脚本用 git
+//     credential.helper 在运行时注入，token 不进 Jenkins 配置、不进日志、不进 .git 目录
+//     （fetch/ls-remote 的报错也经 sed 遮蔽后再打印）。
+
+pipeline {
+  agent { label 'built-in' }
+
+  parameters {
+    string(name: 'BRANCH', defaultValue: 'main',
+           description: '要监控并构建的分支（默认 main；验其它分支时临时改这里）')
+    string(name: 'GIT_URL', defaultValue: 'https://github.com/IQE-SUZHOU/monitorAgentDashboard.git',
+           description: '仓库地址（私有仓库；token 由 jsd ~/.github_tokens 自动注入，URL 里不用带 token）')
+    booleanParam(name: 'FORCE', defaultValue: false,
+           description: 'true = 跳过变动检测强制构建（验证用；仍只构建 BRANCH 当前 HEAD，成功后照常记录状态）')
+    booleanParam(name: 'PUSH', defaultValue: true,
+           description: 'false = 只构建不推 Harbor（验证用：Harbor 里不会多出任何东西，也不记录已构建状态，下轮轮询照常触发）')
+    booleanParam(name: 'DEPLOY_AFTER', defaultValue: true,
+           description: '推送成功后自动触发部署 job（开发期默认开；false = 只构建推送，部署靠手动跑 deploy job）')
+  }
+
+  environment {
+    JSD = 'amd@172.31.1.15'
+    KEY = '/var/jenkins_home/.ssh/jsd_key'
+    SSHCMD = "ssh -i ${KEY} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=15"
+    // Jenkins CI 专用克隆（与 deploy job 的克隆分开，两个 job 不抢同一棵树）
+    WS  = '/home/amd/jenkins_ws/monitorAgentDashboard-build'
+    // 状态目录（仓库树外，git clean 清不掉）：.last_built_sha / .last_built_tag
+    STATE_DIR = '/home/amd/jenkins_ws/monitorAgentDashboard-ci-state'
+    REG = '172.31.0.3:7777'
+    HARBOR_PROJECT = 'monitoragent'
+    DEPLOY_JOB = 'monitorAgentDashboard_deploy-image'
+  }
+
+  options {
+    timestamps()
+    disableConcurrentBuilds()
+    timeout(time: 1, unit: 'HOURS')
+    // 轮询 job 构建次数多：留 1000 条（约 3-4 天），归档只留 20 份（都是真产出过东西的）
+    buildDiscarder(logRotator(numToKeepStr: '1000', artifactNumToKeepStr: '20', daysToKeepStr: '7'))
+  }
+
+  // 每 5 分钟轮询（H/5 哈希散列，避免每次都卡在整点尖峰）。
+  // 无变化的轮询很轻：一次 ls-remote 就退出，不构建、不碰集群。
+  // 构建失败会在下轮轮询自动重试 —— 状态文件只记「最后一次成功推送」的 commit。
+  triggers { cron('H/5 * * * *') }
+
+  stages {
+
+    stage('0. 前置检查') {
+      steps {
+        sh '''#!/bin/bash
+        set -uo pipefail
+        # 参数只允许安全字符：它们会被拼进远端命令，脏字符既是 bug 也是注入面
+        case "${BRANCH:-}"  in ''|*[!A-Za-z0-9._/-]*) echo "✗ BRANCH 非法：[BRANCH=${BRANCH:-}]"; exit 2;; esac
+        case "${GIT_URL:-}" in *[!A-Za-z0-9._/:@-]*)  echo "✗ GIT_URL 非法：[GIT_URL=${GIT_URL:-}]"; exit 2;; esac
+
+        $SSHCMD $JSD "test -x /usr/bin/docker && test -x /usr/bin/git && echo 'jsd: docker+git ok'" || { echo "✗ jsd 缺 docker 或 git"; exit 2; }
+        $SSHCMD $JSD 'test -f "$HOME/.github_tokens" && echo "jsd: github token 文件 ok"' || { echo "✗ jsd 缺 ~/.github_tokens（私有仓库取不了码）"; exit 2; }
+
+        # 磁盘：用满 90% 只警告不拦（docker build 中途写层，真满会莫名失败，先给个信号）
+        USE=$($SSHCMD $JSD 'df --output=pcent / | tail -1 | tr -d "% "')
+        echo "jsd 根盘已用 ${USE:-?}%"
+        if [ -n "$USE" ] && [ "$USE" -gt 90 ] 2>/dev/null; then
+          echo "! 磁盘已用 ${USE}%，构建可能中途写满（先清 docker builder 缓存再跑）"
+        fi
+
+        # Harbor 在线 + 项目存在 + 凭据文件在位（用 jsd 凭据文件里的 robot 账号，账号不进 Jenkins）
+        $SSHCMD $JSD 'set -a; . "$HOME/.secrets/monitoragent.env" 2>/dev/null || { echo "✗ 载不动 harbor 凭据文件"; exit 2; }; set +a; CODE=$(curl -s --noproxy "*" -m 10 -u "$HARBOR_USER:$HARBOR_PASS" -o /dev/null -w "%{http_code}" "http://172.31.0.3:7777/v2/"); [ "$CODE" = "200" ] || { echo "✗ Harbor /v2/ 预检不过 → $CODE"; exit 2; }; echo "Harbor 在线（/v2/ 200）"; P=$(curl -s --noproxy "*" -m 10 -u "$HARBOR_USER:$HARBOR_PASS" -o /dev/null -w "%{http_code}" "http://172.31.0.3:7777/api/v2.0/projects/monitoragent"); [ "$P" = "200" ] || { echo "✗ Harbor 项目 monitoragent 不存在或无权限（HTTP $P）"; exit 2; }; echo "Harbor 项目 monitoragent 在位"' || exit 2
+        echo "前置检查通过"
+        '''
+      }
+    }
+
+    stage('1. 变动检测（main 分支 SHA 对比）') {
+      steps {
+        sh '''#!/bin/bash
+        set -uo pipefail
+        cat > remote_check.sh <<'RBODY'
+set -uo pipefail
+GH_TOKEN="$(grep '^export GITHUB_TOKEN=' "$HOME/.github_tokens" 2>/dev/null | cut -d'"' -f2 | head -1)"
+[ -n "$GH_TOKEN" ] || { echo "✗ 从 ~/.github_tokens 解析不到 GITHUB_TOKEN"; exit 2; }
+export GH_TOKEN
+HELPER='!f() { echo username=x-oauth-basic; echo "password=$GH_TOKEN"; }; f'
+if ! OUT="$(git -c credential.helper="$HELPER" ls-remote "$GIT_URL" "refs/heads/$BRANCH" 2>&1)"; then
+  echo "✗ ls-remote 失败（分支存在吗？token 有效吗？网络？）："
+  echo "$OUT" | tail -3
+  exit 2
+fi
+CUR_SHA="$(echo "$OUT" | awk '{print $1}' | head -1)"
+[ -n "$CUR_SHA" ] || { echo "✗ ls-remote 结果为空：分支 $BRANCH 在仓库里不存在？"; exit 2; }
+LAST_SHA="$(cat "$STATE_DIR/.last_built_sha" 2>/dev/null || true)"
+echo "##CUR=$CUR_SHA"
+echo "##LAST=${LAST_SHA:-none}"
+if [ "$CUR_SHA" != "$LAST_SHA" ]; then echo "##CHANGED=1"; else echo "##CHANGED=0"; fi
+RBODY
+        set +e
+        # 动态值都已在 stage 0 过字符集校验（无引号/空格/分号），单引号包裹安全
+        OUT=$($SSHCMD $JSD "BRANCH='$BRANCH' GIT_URL='$GIT_URL' STATE_DIR='$STATE_DIR' bash -s" < remote_check.sh 2>&1)
+        CHKRC=$?
+        set -uo pipefail
+        echo "$OUT"
+        [ "$CHKRC" = 0 ] || { echo "✗ 变动检测失败 rc=$CHKRC"; exit 1; }
+        echo "$OUT" | grep -a '^##CUR=' | tail -1 | cut -d= -f2- > .cur_sha
+        echo "$OUT" | grep -a '^##LAST=' | tail -1 | cut -d= -f2- > .last_sha
+        echo "$OUT" | grep -a '^##CHANGED=' | tail -1 | cut -d= -f2- > .changed
+        [ -s .cur_sha ] && [ -s .changed ] || { echo "✗ 变动检测输出契约破坏（无 ##CUR=/##CHANGED=）"; exit 1; }
+        echo "本轮 SHA=$(cat .cur_sha)；上次已构建=$(cat .last_sha 2>/dev/null || echo none)；CHANGED=$(cat .changed)"
+        '''
+        script {
+          env.CHANGED = readFile('.changed').trim()
+          def cur = readFile('.cur_sha').trim()
+          currentBuild.description = (env.CHANGED == '1') ? ("新提交 ${cur.take(8)}，构建并部署") : "无变化（${cur.take(8)}），跳过"
+        }
+      }
+    }
+
+    stage('2. 取码 + 构建 + 推 Harbor') {
+      when { expression { env.CHANGED == '1' || params.FORCE } }
+      steps {
+        sh '''#!/bin/bash
+        set -uo pipefail
+        CUR_SHA=$(cat .cur_sha)
+        PUSH_FLAG=0
+        [ "${PUSH}" = "true" ] && PUSH_FLAG=1
+        LOG=/tmp/mad_build_${BUILD_NUMBER}.log
+        RS=/tmp/mad_build_${BUILD_NUMBER}.sh
+        cat > remote_build.sh <<'RBODY'
+set -uo pipefail
+# ── 取码（credential.helper 注入 token；URL 不带 token，报错经遮蔽）──
+mkdir -p "$SRC"
+[ -d "$SRC/.git" ] || git -C "$SRC" init -q
+GH_TOKEN="$(grep '^export GITHUB_TOKEN=' "$HOME/.github_tokens" 2>/dev/null | cut -d'"' -f2 | head -1)"
+[ -n "$GH_TOKEN" ] || { echo "✗ 从 ~/.github_tokens 解析不到 GITHUB_TOKEN"; exit 2; }
+export GH_TOKEN
+HELPER='!f() { echo username=x-oauth-basic; echo "password=$GH_TOKEN"; }; f'
+if ! git -C "$SRC" -c credential.helper="$HELPER" fetch --depth=1 "$GIT_URL" "$BRANCH" 2>fetch_err.txt; then
+  echo "✗ fetch 失败："; sed "s/${GH_TOKEN}/***/g" fetch_err.txt | tail -5; exit 2
+fi
+rm -f fetch_err.txt
+git -C "$SRC" checkout -q -f FETCH_HEAD
+git -C "$SRC" clean -qfdx
+echo "##FETCHED=$(git -C "$SRC" rev-parse --short HEAD)"
+test -f "$SRC/deploy/build_image.sh" || { echo "✗ 缺 deploy/build_image.sh（这个分支还没有构建脚本）"; exit 3; }
+# ── 构建 + 推送（逻辑在仓库脚本里，CI 与人工同一条路径）──
+cd "$SRC"
+bash deploy/build_image.sh
+echo "##RC=$?"
+RBODY
+        $SSHCMD $JSD "cat > $RS" < remote_build.sh
+        # 远端 nohup 落盘：本步 ssh 断了也不影响构建；靠日志里的 ##RC= 判完成
+        # 脚本先落成文件再后台跑（bash -s 走 stdin 会在 ssh 关闭后被截断，不能用）
+        $SSHCMD $JSD "SRC='$WS' BRANCH='$BRANCH' GIT_URL='$GIT_URL' PUSH='$PUSH_FLAG' setsid nohup bash $RS > $LOG 2>&1 < /dev/null & echo started"
+        echo "远端日志：jsd:$LOG（ssh 断了也能去 jsd 上 tail）"
+        RC=124
+        for i in $(seq 1 120); do
+          OUT=$($SSHCMD $JSD "grep -a '^##RC=' $LOG 2>/dev/null | tail -1; echo ---; tail -2 $LOG 2>/dev/null")
+          echo "[$i] ${OUT}"
+          if echo "$OUT" | grep -q '^##RC='; then
+            RC=$(echo "$OUT" | grep -a '^##RC=' | tail -1 | cut -d= -f2 | tr -dc '0-9')
+            break
+          fi
+          sleep 15
+        done
+        # 拉全量日志归档（Jenkins 控制台只留摘要，排查靠它）
+        $SSHCMD $JSD "cat $LOG" > build.log 2>/dev/null || true
+        echo "##RC=$RC" >> build.log
+        if [ "$RC" != "0" ]; then
+          echo "✗ 构建失败 rc=$RC（124 = 轮询超时，远端可能还在跑，去 jsd 上看 $LOG）"
+          tail -40 build.log
+          exit 1
+        fi
+        grep -a '^##' build.log | tail -8 || true
+        grep -a '^##IMAGE='  build.log | tail -1 | cut -d= -f2- > .built_image || true
+        grep -a '^##TAG='    build.log | tail -1 | cut -d= -f2- > .built_tag || true
+        grep -a '^##PUSHED=' build.log | tail -1 | cut -d= -f2- > .pushed || true
+        if [ ! -s .built_tag ] || [ ! -s .built_image ]; then
+          echo "✗ 构建 rc=0 但日志里没有 ##IMAGE=/##TAG=（build_image.sh 输出契约破坏）"; exit 1
+        fi
+        # 只有真推送才记状态：PUSH=0 的验证构建不能把这次变动「消费掉」
+        PUSHED_VAL=$(cat .pushed 2>/dev/null || echo 0)
+        if [ "$PUSHED_VAL" = "1" ]; then
+          BUILT_TAG=$(cat .built_tag)
+          $SSHCMD $JSD "mkdir -p '$STATE_DIR' && echo '$CUR_SHA' > '$STATE_DIR/.last_built_sha' && echo '$BUILT_TAG' > '$STATE_DIR/.last_built_tag'"
+          echo "状态已记录：.last_built_sha=$CUR_SHA .last_built_tag=$BUILT_TAG"
+        else
+          echo "PUSH=0（验证构建）：不记录状态，下轮轮询仍会检测到本次变动"
+        fi
+        echo "镜像：$(cat .built_image)"
+        '''
+        sh '''#!/bin/bash
+        # 契约校验放在日志归档之后：rc=0 但拿不到 tag 也是失败
+        [ -s .built_tag ] && [ -s .built_image ] || { echo "✗ 构建产出契约破坏"; exit 1; }
+        echo "契约校验通过：TAG=$(cat .built_tag)"
+        '''
+      }
+    }
+
+    stage('3. 交接部署 job（自动部署）') {
+      when { expression { (env.CHANGED == '1' || params.FORCE) && params.DEPLOY_AFTER && params.PUSH } }
+      steps {
+        script {
+          def tag = readFile('.built_tag').trim()
+          def pushed = fileExists('.pushed') ? readFile('.pushed').trim() : '0'
+          if (pushed != '1') {
+            echo '本次是验证构建（PUSH=0），不触发部署'
+            return
+          }
+          echo "触发 ${env.DEPLOY_JOB}：IMAGE_TAG=${tag} MODE=deploy CONFIRM=yes SETUP=true"
+          build job: env.DEPLOY_JOB, wait: true, parameters: [
+            string(name: 'MODE', value: 'deploy'),
+            string(name: 'IMAGE_TAG', value: tag),
+            string(name: 'CONFIRM', value: 'yes'),
+            booleanParam(name: 'SETUP', value: true),
+            string(name: 'BRANCH', value: params.BRANCH),
+            string(name: 'GIT_URL', value: params.GIT_URL),
+            string(name: 'NOTE', value: "由 ${env.JOB_NAME} #${env.BUILD_NUMBER} 触发"),
+          ]
+        }
+      }
+    }
+  }
+
+  post {
+    success {
+      script {
+        if (env.CHANGED == '1' || params.FORCE) {
+          def img = fileExists('.built_image') ? readFile('.built_image').trim() : ''
+          echo "✅ 构建完成：${img}（本任务从不 kubectl；部署由 ${env.DEPLOY_JOB} 负责，见其最新构建）"
+        } else {
+          echo "⏭ 分支 ${params.BRANCH} 无变化，跳过构建（上次成功构建的 commit 见 jsd:${env.STATE_DIR}/.last_built_sha）"
+        }
+      }
+    }
+    failure {
+      echo '❌ 失败：看归档的 build.log（仓库脚本的原样输出）。本地复现：克隆仓库后 bash deploy/build_image.sh'
+    }
+  }
+}

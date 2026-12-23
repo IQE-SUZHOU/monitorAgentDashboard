@@ -1,0 +1,13 @@
+.git
+.gitignore
+.venv
+__pycache__
+*.pyc
+*.pyo
+.pytest_cache
+deploy
+scripts
+tests
+*.md
+.dockerignore
+Dockerfile
