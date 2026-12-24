@@ -23,6 +23,8 @@ const JS_DICT = {
   "删除失败": "delete failed",
   "权限已保存": "permissions saved",
   "保存失败": "save failed",
+  "两次输入的新密码不一致": "new passwords do not match",
+  "密码已修改": "password changed",
 };
 function jt(s) {
   const lang = window.__LANG__ || "zh";
@@ -149,6 +151,32 @@ document.getElementById("review-form")?.addEventListener("submit", async (ev) =>
   const msg = document.getElementById("rv-msg");
   if (data.ok) { msg.textContent = jt("已提交，刷新中…"); setTimeout(() => location.reload(), 400); }
   else msg.textContent = data.error || jt("提交失败");
+});
+
+// ---- 修改本人密码（/account/password，所有登录用户） ----
+document.getElementById("pw-form")?.addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const f = ev.target;
+  const msg = document.getElementById("pw-msg");
+  if (f.new_password.value !== f.confirm_password.value) {
+    msg.className = "error";
+    msg.textContent = jt("两次输入的新密码不一致");
+    return;
+  }
+  const res = await fetch("/api/me/password", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ old_password: f.old_password.value,
+                           new_password: f.new_password.value })
+  });
+  const data = await res.json();
+  if (data.ok) {
+    f.reset();
+    msg.className = "tx-ok";
+    msg.textContent = jt("密码已修改");
+  } else {
+    msg.className = "error";
+    msg.textContent = data.error || jt("修改失败");
+  }
 });
 
 // ---- 用户管理（/admin/users，manage_users） ----

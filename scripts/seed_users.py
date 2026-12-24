@@ -1,13 +1,15 @@
 # -*- coding: utf-8 -*-
-"""灌演示用户（幂等）。用法：.venv/bin/python scripts/seed_users.py"""
+"""初始化默认管理员（仅 users 表为空时创建 adm / admin123；幂等）。
+
+用法：.venv/bin/python scripts/seed_users.py
+"""
 import sys
 sys.path.insert(0, ".")
 from src.app import auth
 
-seeded = auth.seed_demo_users()
-if seeded:
-    print("已创建演示用户：")
-    for name, pw in seeded:
-        print("  %s / %s" % (name, pw))
+created = auth.ensure_default_admin()
+if created:
+    print("已创建默认管理员：%s / %s（请登录后尽快修改密码）"
+          % (auth.DEFAULT_ADMIN_USER, auth.DEFAULT_ADMIN_PASSWORD))
 else:
-    print("演示用户已存在，无变化。")
+    print("users 表已有账号（或默认管理员已存在），未做改动。")

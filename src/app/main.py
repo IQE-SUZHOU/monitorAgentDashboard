@@ -4,6 +4,8 @@
 页面主体服务端渲染（每页按范围查询取数）；审查提交/搜索/日志等动态动作走 JSON。
 访问层经 src.access.get_backend() 接缝（D12），业务代码不感知底层实现。
 """
+import logging
+import time
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
@@ -19,10 +21,15 @@ from . import aggregation as agg
 from . import auth
 from . import i18n
 from . import reads
+from .logging_conf import configure_logging
 
 BASE = Path(__file__).resolve().parents[2]
 _STATIC_DIR = BASE / "src" / "static"
 templates = Jinja2Templates(directory=str(BASE / "src" / "templates"))
+
+LOG_FILE = configure_logging()
+log = logging.getLogger("monitoragent.app")
+access_log = logging.getLogger("monitoragent.access")
 
 app = FastAPI(title="monitorAgentDashboard")
 app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
@@ -30,11 +37,35 @@ app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
 backend = None  # 启动时经 startup 初始化
 
 
+@app.middleware("http")
+async def _access_log(request: Request, call_next):
+    path = request.url.path
+    t0 = time.perf_counter()
+    status = 500
+    try:
+        resp = await call_next(request)
+        status = resp.status_code
+        return resp
+    finally:
+        if not path.startswith("/static/") and path != "/healthz":
+            client = request.client.host if request.client else "-"
+            ms = (time.perf_counter() - t0) * 1000
+            access_log.log(
+                logging.ERROR if status >= 500 else logging.INFO,
+                "%s %s %d %.1fms client=%s",
+                request.method, path, status, ms, client)
+
+
 @app.on_event("startup")
 def _startup():
     global backend
     backend = get_backend()
-    auth.seed_demo_users()
+    created = auth.ensure_default_admin()
+    if created:
+        log.warning("空库初始化：已创建默认管理员 %s / %s，请登录后尽快修改密码",
+                    auth.DEFAULT_ADMIN_USER, auth.DEFAULT_ADMIN_PASSWORD)
+    log.info("服务启动完成：backend=%s log_file=%s",
+             type(backend).__name__, LOG_FILE or "(仅控制台)")
 
 
 def _me(request: Request):
@@ -126,6 +157,33 @@ def api_set_lang(request: Request, body: LangBody):
     resp.set_cookie(key=i18n.LANG_COOKIE, value=lang, path="/",
                     max_age=180 * 86400)
     return resp
+
+
+@app.get("/account/password")
+def password_page(request: Request):
+    me, redir = _need_login(request)
+    if redir:
+        return redir
+    return _tpl(request, "password.html", {"me": me})
+
+
+class PasswordChangeBody(BaseModel):
+    old_password: str
+    new_password: str
+
+
+@app.post("/api/me/password")
+def api_change_password(request: Request, body: PasswordChangeBody):
+    """本人修改密码（所有登录用户可用；改后吊销该账号其他会话）。"""
+    me = _me(request)
+    if me is None:
+        return JSONResponse({"error": "未登录"}, status_code=401)
+    try:
+        auth.change_password(me["id"], body.old_password, body.new_password,
+                             request.cookies.get(auth.COOKIE))
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+    return {"ok": True}
 
 
 @app.get("/healthz")
@@ -497,13 +555,12 @@ def api_review_cell(request: Request, body: CellReviewBody):
                                   case_name=body.case, asic_name=body.asic)
     if not rows:
         return JSONResponse({"error": "格子无执行记录"}, status_code=404)
-    ids = []
-    for r in rows:
-        ids.append(backend.append_review(
-            case_execution_id=r["case_execution_id"], reviewer_id=me["name"],
-            reviewed_result=body.reviewed_result,
-            blocking_decision=body.blocking_decision,
-            category_id=body.category_id, comment=body.reviewer_note))
+    items = [dict(case_execution_id=r["case_execution_id"], reviewer_id=me["name"],
+                  reviewed_result=body.reviewed_result,
+                  blocking_decision=body.blocking_decision,
+                  category_id=body.category_id, comment=body.reviewer_note)
+             for r in rows]
+    ids = backend.append_reviews(items)
     _invalidate_review_day(body.build_id)
     return {"ok": True, "review_ids": ids, "applied_to": len(ids)}
 
@@ -575,11 +632,13 @@ def admin_users_page(request: Request):
 
 @app.put("/api/admin/users/{uid}")
 def admin_update_user(request: Request, uid: int, body: UserUpdateBody):
-    _, err = _admin_me(request)
+    me, err = _admin_me(request)
     if err:
         return err
     try:
-        auth.update_user(uid, group_id=body.group_id, password=body.password)
+        auth.update_user(uid, group_id=body.group_id, password=body.password,
+                         acting_id=me["id"],
+                         keep_token=request.cookies.get(auth.COOKIE))
     except ValueError as e:
         return JSONResponse({"error": str(e)}, status_code=400)
     return {"ok": True}
@@ -599,8 +658,11 @@ def admin_delete_user(request: Request, uid: int):
 
 @app.put("/api/admin/groups/{gid}/perms")
 def admin_set_group_perms(request: Request, gid: int, body: GroupPermsBody):
-    _, err = _admin_me(request)
+    me, err = _admin_me(request)
     if err:
         return err
-    auth.set_group_perms(gid, body.perms)
+    try:
+        auth.set_group_perms(gid, body.perms, acting_id=me["id"])
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
     return {"ok": True}

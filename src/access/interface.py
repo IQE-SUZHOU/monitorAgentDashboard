@@ -105,3 +105,8 @@ class StorageBackend(ABC):
                       reviewed_agent_analysis_id=None):
         """追加一条人工审查（D3/D4/D7）。reviewed_result=None 即回退态。
         返回新 review_id。这是访问层唯一的写方法。"""
+
+    def append_reviews(self, reviews):
+        """批量追加人工审查（整格审查用）：reviews 为 append_review 关键字参数字典列表。
+        默认逐条追加；直连实现覆写为单事务原子写。返回 review_id 列表。"""
+        return [self.append_review(**kw) for kw in reviews]

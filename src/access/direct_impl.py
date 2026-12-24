@@ -5,6 +5,7 @@
 聚合口径约定见 interface.py 模块注释。
 """
 from sqlalchemy import MetaData, Table, and_, create_engine, delete, insert, or_, select
+import threading
 
 from .config import TRIGGER_JOB_NAMES
 from .interface import StorageBackend
@@ -15,14 +16,19 @@ class DirectBackend(StorageBackend):
         self.engine = create_engine(url, pool_pre_ping=True)
         self.meta = MetaData()
         self._t = {}
+        self._t_lock = threading.Lock()
 
     # ---- 内部工具 ----
 
     def t(self, name, conn):
-        """反射并缓存表/视图对象。"""
-        if name not in self._t:
-            self._t[name] = Table(name, self.meta, autoload_with=conn)
-        return self._t[name]
+        """反射并缓存表/视图对象（加锁：并发首次反射注册同一 Table 会冲突）。"""
+        tbl = self._t.get(name)
+        if tbl is not None:
+            return tbl
+        with self._t_lock:
+            if name not in self._t:
+                self._t[name] = Table(name, self.meta, autoload_with=conn)
+            return self._t[name]
 
     def _all(self, stmt):
         with self.engine.connect() as conn:
@@ -237,24 +243,42 @@ class DirectBackend(StorageBackend):
 
     # ---- 写 ----
 
+    def _insert_review(self, conn, *, case_execution_id, reviewer_id,
+                       reviewed_result=None, blocking_decision=None,
+                       category_id=None, comment=None,
+                       reviewed_agent_analysis_id=None):
+        r = self.t("manual_review_results", conn)
+        from sqlalchemy import func
+        stmt = (insert(r)
+                .values(case_execution_id=case_execution_id,
+                        reviewer_id=reviewer_id,
+                        reviewed_result=reviewed_result,
+                        blocking_decision=blocking_decision,
+                        category_id=category_id,
+                        review_comment=comment,
+                        reviewed_agent_analysis_id=reviewed_agent_analysis_id,
+                        reviewed_at=func.now())
+                .returning(r.c.review_id))
+        return conn.execute(stmt).scalar_one()
+
     def append_review(self, *, case_execution_id, reviewer_id,
                       reviewed_result=None, blocking_decision=None,
                       category_id=None, comment=None,
                       reviewed_agent_analysis_id=None):
         with self.engine.begin() as conn:
-            r = self.t("manual_review_results", conn)
-            from sqlalchemy import func
-            stmt = (insert(r)
-                    .values(case_execution_id=case_execution_id,
-                            reviewer_id=reviewer_id,
-                            reviewed_result=reviewed_result,
-                            blocking_decision=blocking_decision,
-                            category_id=category_id,
-                            review_comment=comment,
-                            reviewed_agent_analysis_id=reviewed_agent_analysis_id,
-                            reviewed_at=func.now())
-                    .returning(r.c.review_id))
-            return conn.execute(stmt).scalar_one()
+            return self._insert_review(
+                conn, case_execution_id=case_execution_id, reviewer_id=reviewer_id,
+                reviewed_result=reviewed_result,
+                blocking_decision=blocking_decision, category_id=category_id,
+                comment=comment,
+                reviewed_agent_analysis_id=reviewed_agent_analysis_id)
+
+    def append_reviews(self, reviews):
+        """整格审查：同一事务写完所有执行（要么全写、要么全不写）。"""
+        if not reviews:
+            return []
+        with self.engine.begin() as conn:
+            return [self._insert_review(conn, **kw) for kw in reviews]
 
 
 def cast_text(col):

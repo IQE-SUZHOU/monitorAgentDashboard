@@ -29,6 +29,14 @@ DICT = {
         "add / remove users · assign groups and permissions",
     "退出登录": "Log out",
     "用户管理": "User management",
+    "修改密码": "Change password",
+    "修改本人登录密码": "change your own login password",
+    "当前账号：": "Signed in as ",
+    "原密码": "Current password",
+    "新密码（至少 6 位）": "new password (≥6 chars)",
+    "确认新密码": "Confirm new password",
+    "确认修改": "Change password",
+    "取消": "Cancel",
     "退出": "Log out",
     "登录": "Log in",
     "用户名": "Username",
@@ -176,6 +184,10 @@ DICT = {
     "review = 提交人工审查；manage_users = 用户/组/权限管理。修改即时生效（对方下次请求起算）。":
         "review = submit manual reviews; manage_users = user/group/permission management. "
         "Changes take effect from the user's next request.",
+    "用户名（仅英文和数字）": "username (letters and digits only)",
+    "用户名只允许英文和数字；可选任意用户组；管理员改密码会吊销该用户的登录会话（本人当前会话除外）。":
+        "Usernames may contain letters and digits only; any group can be assigned; "
+        "resetting a password revokes that user's sessions (except the admin's own current session).",
     # 批次页（对齐预览版）
     "每日巡检批次": "daily patrol batch",
     "编号": "no.",

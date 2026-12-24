@@ -29,6 +29,7 @@
         <span class="user-caret">▾</span>
       </button>
       <div class="user-menu">
+        <a class="user-item" href="/account/password"><span class="user-meta"><b>{{ _("修改密码") }}</b><small>{{ _("修改本人登录密码") }}</small></span></a>
         {% if 'manage_users' in me.perms %}
         <a class="user-item" href="/admin/users"><span class="user-meta"><b>{{ _("用户管理") }}</b><small>{{ _("新增 / 删除用户 · 分配用户组与权限") }}</small></span></a>
         {% endif %}

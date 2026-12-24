@@ -935,7 +935,7 @@ def seed(conn):
             review_count += 1
     # 失败簇日：零散放行 3 条
     for i, eid in enumerate(incident_fail_ids[:3]):
-        add_review(eid, "amd", "PASS", "Non-blocking",
+        add_review(eid, "adm", "PASS", "Non-blocking",
                    "失败簇日抽查：确认为环境抖动，放行。", 70 - i * 10)
         review_count += 1
 

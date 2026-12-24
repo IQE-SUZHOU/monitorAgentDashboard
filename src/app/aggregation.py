@@ -106,25 +106,35 @@ def batch_stats(cells):
 
 _cache = {}
 _lock = threading.Lock()
+_epoch = 0  # 每次失效 +1：防止在途读把失效前查到的旧结果写回缓存
 
 
 def get_day(day, builder):
-    """day: date；builder: 无参函数，返回该天聚合载荷。命中缓存直接返回。"""
+    """day: date；builder: 无参函数，返回该天聚合载荷。命中缓存直接返回。
+
+    读-建-存期间若发生失效（审查写入），本次结果不写回缓存（下个请求重建）。
+    """
     with _lock:
         hit = _cache.get(day)
-    if hit is not None:
-        return hit
+        if hit is not None:
+            return hit
+        epoch = _epoch
     data = builder()
     with _lock:
-        _cache[day] = data
+        if _epoch == epoch:
+            _cache[day] = data
     return data
 
 
 def invalidate_day(day):
+    global _epoch
     with _lock:
+        _epoch += 1
         _cache.pop(day, None)
 
 
 def invalidate_all():
+    global _epoch
     with _lock:
+        _epoch += 1
         _cache.clear()

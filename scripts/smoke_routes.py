@@ -61,7 +61,7 @@ class Client:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--base", default="http://127.0.0.1:8767")
-    ap.add_argument("--user", default="amd")
+    ap.add_argument("--user", default="adm")
     ap.add_argument("--password", default="admin123")
     args = ap.parse_args()
 
@@ -118,6 +118,9 @@ def main():
     # ---------- 1. 鉴权 ----------
     code("未登录 概览跳转登录页", "GET", "/", 307)
     code("未登录 用户管理页跳转", "GET", "/admin/users", 307)
+    code("未登录 修改密码页跳转", "GET", "/account/password", 307)
+    code("未登录 修改本人密码", "POST", "/api/me/password", 401,
+         {"old_password": "x", "new_password": "y"})
     code("未登录 搜索", "GET", "/api/search?q=kfd", 401)
     code("未登录 格子弹窗", "GET",
          f"/api/cell-modal?build_id={tbid}&suite={urllib.parse.quote(suite)}"
@@ -155,6 +158,7 @@ def main():
          f"/run/{tbid}/case/{urllib.parse.quote(suite)}"
          f"/{urllib.parse.quote(case_name)}/{asic}"),
         ("用户管理页", "/admin/users"),
+        ("修改密码页", "/account/password"),
         ("登录页", "/login"),
     ]:
         code(name, "GET", path, 200)
@@ -240,10 +244,17 @@ def main():
     _, page_case = c.get(
         f"/run/{tbid}/case/{urllib.parse.quote(suite)}"
         f"/{urllib.parse.quote(case_name)}/{asic}")
+    _, page_pw = c.get("/account/password")
     contracts = [
         ("全局搜索输入框", page_index, 'id="global-search"'),
         ("搜索结果面板", page_index, 'id="search-results"'),
         ("语言切换按钮", page_index, 'id="lang-toggle"'),
+        ("用户菜单 修改密码入口", page_index, 'href="/account/password"'),
+        ("修改密码表单", page_pw, 'id="pw-form"'),
+        ("修改密码提示区", page_pw, 'id="pw-msg"'),
+        ("修改密码 原密码输入", page_pw, 'name="old_password"'),
+        ("修改密码 新密码输入", page_pw, 'name="new_password"'),
+        ("修改密码 确认新密码输入", page_pw, 'name="confirm_password"'),
         ("用户芯片", page_matrix, 'id="user-chip"'),
         ("退出登录", page_matrix, 'id="logout-btn"'),
         ("权限注入", page_matrix, "__PERMS__"),
@@ -355,6 +366,173 @@ def main():
     left = effective()
     check("清理后生效结果回到机器结果", left.get("effective") == machine,
           f"effective={left.get('effective')}")
+
+    # ---------- 8. 用户管理 / 密码闭环（写库，收尾清理） ----------
+    def err_msg(raw_body):
+        try:
+            return json.loads(raw_body).get("error") or ""
+        except (json.JSONDecodeError, AttributeError):
+            return raw_body
+
+    st, raw = c.get("/api/admin/users")
+    adm_data = json.loads(raw) if raw.startswith("{") else {}
+    all_users = adm_data.get("users") or []
+    all_groups = adm_data.get("groups") or []
+    adm_row = next((u for u in all_users if u["username"] == args.user), None)
+    check("默认管理员存在且属于管理员组",
+          bool(adm_row) and adm_row.get("group") == "管理员", str(adm_row))
+    gid_by_name = {g["name"]: g["id"] for g in all_groups}
+    check("默认用户组齐全（管理员/工程师/访客）",
+          all(n in gid_by_name for n in ("管理员", "工程师", "访客")),
+          str(list(gid_by_name)))
+    gid_admin = gid_by_name.get("管理员")
+    gid_eng = gid_by_name.get("工程师")
+    gid_visitor = gid_by_name.get("访客")
+
+    tmp_visitor, tmp_admin = "smokevisitor", "smokeadmin"
+    for old in all_users:
+        if old["username"] in (tmp_visitor, tmp_admin):
+            c.req("DELETE", f"/api/admin/users/{old['id']}")
+
+    for bad in ("bad name", "张三", "bad-user", "smoke_1"):
+        st, raw = c.post("/api/admin/users",
+                         {"username": bad, "password": "init1234",
+                          "group_id": gid_visitor})
+        check(f"非法用户名被拒 [{bad}]",
+              st == 400 and "英文和数字" in err_msg(raw), f"{st} {raw[:80]}")
+    st, raw = c.post("/api/admin/users",
+                     {"username": tmp_visitor, "password": "123",
+                      "group_id": gid_visitor})
+    check("密码过短被拒（新建用户）", st == 400, f"{st} {raw[:80]}")
+
+    st, raw = c.post("/api/admin/users",
+                     {"username": tmp_visitor, "password": "init1234",
+                      "group_id": gid_visitor})
+    check("管理员创建访客账号", st == 200, f"{st} {raw[:80]}")
+    st, raw = c.get("/api/admin/users")
+    users_now = {u["username"]: u for u in json.loads(raw).get("users", [])}
+    vu = users_now.get(tmp_visitor, {})
+    v_uid = vu.get("id")
+    check("新用户出现在列表且属于访客组",
+          bool(v_uid) and vu.get("group") == "访客", str(vu))
+    st, raw = c.post("/api/admin/users",
+                     {"username": tmp_visitor, "password": "init1234",
+                      "group_id": gid_visitor})
+    check("重复用户名被拒", st == 400 and "已存在" in err_msg(raw),
+          f"{st} {raw[:80]}")
+
+    cv = Client(args.base)
+    st, raw = cv.post("/api/login", {"username": tmp_visitor,
+                                     "password": "init1234"})
+    check("临时访客登录", st == 200, f"{st} {raw[:80]}")
+    st, html = cv.get("/")
+    check("非管理员首页可访问", st == 200, f"{st}")
+    check("非管理员菜单仅改密与退出（无用户管理入口）",
+          'href="/account/password"' in html and 'id="logout-btn"' in html
+          and "/admin/users" not in html, "菜单含用户管理入口")
+    st, raw = cv.get("/admin/users")
+    check("非管理员访问用户管理页 403", st == 403, f"{st} {raw[:80]}")
+    st, raw = cv.get("/api/admin/users")
+    check("非管理员访问用户管理接口 403", st == 403, f"{st} {raw[:80]}")
+    st, raw = cv.post("/api/reviews",
+                      {"case_execution_id": cid, "reviewed_result": "PASS"})
+    check("访客无 review 权限不能提交审查", st == 403, f"{st} {raw[:80]}")
+    st, raw = cv.get("/account/password")
+    check("非管理员可打开修改密码页",
+          st == 200 and 'id="pw-form"' in raw, f"{st}")
+
+    st, raw = cv.post("/api/me/password",
+                      {"old_password": "wrong", "new_password": "next1234"})
+    check("本人改密 原密码错误被拒",
+          st == 400 and "原密码" in err_msg(raw), f"{st} {raw[:80]}")
+    st, raw = cv.post("/api/me/password",
+                      {"old_password": "init1234", "new_password": "short"})
+    check("本人改密 新密码过短被拒", st == 400, f"{st} {raw[:80]}")
+
+    cv2 = Client(args.base)
+    st, _ = cv2.post("/api/login", {"username": tmp_visitor,
+                                    "password": "init1234"})
+    check("访客第二会话登录", st == 200, f"{st}")
+    st, raw = cv.post("/api/me/password",
+                      {"old_password": "init1234", "new_password": "next1234"})
+    check("本人修改密码成功", st == 200, f"{st} {raw[:80]}")
+    st, _ = cv.get("/")
+    check("本人改密后当前会话仍有效", st == 200, f"{st}")
+    status, url, _ = cv2.req("GET", "/")
+    check("本人改密后其他会话被吊销", "login" in url, f"{status} {url}")
+    st, raw = cv.post("/api/login", {"username": tmp_visitor,
+                                     "password": "init1234"})
+    check("改密后旧密码不能登录", st == 401, f"{st} {raw[:80]}")
+    st, raw = cv.post("/api/login", {"username": tmp_visitor,
+                                     "password": "next1234"})
+    check("改密后新密码可登录", st == 200, f"{st} {raw[:80]}")
+
+    st, _, raw = c.req("PUT", f"/api/admin/users/{v_uid}",
+                       {"password": "reset1234"})
+    check("管理员重置访客密码", st == 200, f"{st} {raw[:80]}")
+    status, url, _ = cv.req("GET", "/")
+    check("管理员重置密码后原会话被吊销", "login" in url, f"{status} {url}")
+    st, raw = cv.post("/api/login", {"username": tmp_visitor,
+                                     "password": "reset1234"})
+    check("重置后的新密码可登录", st == 200, f"{st} {raw[:80]}")
+
+    st, _, raw = c.req("PUT", f"/api/admin/users/{v_uid}",
+                       {"group_id": gid_eng})
+    check("管理员调整访客为工程师组", st == 200, f"{st} {raw[:80]}")
+    st, raw = c.get("/api/admin/users")
+    vu2 = next((u for u in json.loads(raw).get("users", [])
+                if u["id"] == v_uid), {})
+    check("用户组调整已生效", vu2.get("group") == "工程师", str(vu2))
+
+    st, raw = c.post("/api/admin/users",
+                     {"username": tmp_admin, "password": "init1234",
+                      "group_id": gid_admin})
+    check("管理员可创建管理员组用户", st == 200, f"{st} {raw[:80]}")
+    st, raw = c.get("/api/admin/users")
+    au = next((u for u in json.loads(raw).get("users", [])
+               if u["username"] == tmp_admin), {})
+    a_uid = au.get("id")
+    ca = Client(args.base)
+    st, raw = ca.post("/api/login", {"username": tmp_admin,
+                                     "password": "init1234"})
+    check("临时管理员登录", st == 200, f"{st} {raw[:80]}")
+    st, raw = ca.post("/api/me/password",
+                      {"old_password": "init1234", "new_password": "admnext1"})
+    check("管理员本人改密成功", st == 200, f"{st} {raw[:80]}")
+    ca2 = Client(args.base)
+    st, raw = ca2.post("/api/login", {"username": tmp_admin,
+                                      "password": "admnext1"})
+    check("管理员改密后新密码可登录", st == 200, f"{st} {raw[:80]}")
+
+    st, _, raw = c.req("DELETE", f"/api/admin/users/{adm_row['id']}")
+    check("管理员不能删除当前登录账号",
+          st == 400 and "当前登录" in err_msg(raw), f"{st} {raw[:60]}")
+    st, _, raw = c.req("PUT", f"/api/admin/users/{adm_row['id']}",
+                       {"group_id": gid_visitor})
+    check("管理员不能把自己降为无管理权限组",
+          st == 400 and "manage_users" in err_msg(raw), f"{st} {raw[:80]}")
+    st, _, raw = c.req("PUT", f"/api/admin/groups/{gid_admin}/perms",
+                       {"perms": ["review"]})
+    check("不能移除自己所在组 manage_users 权限",
+          st == 400 and "manage_users" in err_msg(raw), f"{st} {raw[:80]}")
+    st, raw = c.get("/api/admin/users")
+    adm_group = next((g for g in json.loads(raw).get("groups", [])
+                      if g["id"] == gid_admin), {})
+    check("管理员组权限未被误改",
+          "manage_users" in (adm_group.get("perms") or []), str(adm_group))
+
+    for uname, uid in ((tmp_visitor, v_uid), (tmp_admin, a_uid)):
+        if uid:
+            st, _, raw = c.req("DELETE", f"/api/admin/users/{uid}")
+            check(f"管理员销毁账号 {uname}", st == 200, f"{st} {raw[:60]}")
+    st, raw = cv.post("/api/login", {"username": tmp_visitor,
+                                     "password": "reset1234"})
+    check("已删除账号无法登录", st == 401, f"{st} {raw[:80]}")
+    st, raw = c.get("/api/admin/users")
+    left_names = [u["username"] for u in json.loads(raw).get("users", [])]
+    check("临时账号已从列表清除",
+          tmp_visitor not in left_names and tmp_admin not in left_names,
+          str(left_names))
 
     print(f"\n=== 全路由冒烟：PASS={results['pass']} FAIL={results['fail']} ===")
     return 0 if results["fail"] == 0 else 1
