@@ -6,7 +6,7 @@
 - 会话：服务端 sessions 表，cookie 只放 token（HttpOnly），退出即吊销，活跃滑动续期；
 - 权限：user_groups.perms（JSON 数组），写侧接口服务端按组权限校验；
 - 权限项：review = 提交人工审查；manage_users = 用户/组/权限管理（管理员）。
-- 默认账号：空库首次启动只创建一个管理员 adm / admin123；其余账号由管理员在界面添加。
+- 默认账号：空库首次启动只创建一个管理员 amd / admin123；其余账号由管理员在界面添加。
 """
 import hashlib
 import hmac
@@ -28,7 +28,7 @@ ITER = 120000
 SESSION_DAYS = 7
 USERNAME_RE = re.compile(r"^[A-Za-z0-9]+$")
 
-DEFAULT_ADMIN_USER = "adm"
+DEFAULT_ADMIN_USER = "amd"
 DEFAULT_ADMIN_PASSWORD = "admin123"
 DEFAULT_ADMIN_GROUP = "管理员"
 DEFAULT_GROUPS = (
@@ -77,7 +77,7 @@ def _th(token):
 
 
 def ensure_default_admin():
-    """空库首次启动创建唯一默认管理员 adm / admin123；已有用户则不做任何改动。
+    """空库首次启动创建唯一默认管理员 amd / admin123；已有用户则不做任何改动。
 
     用户组补齐是幂等的（ON CONFLICT DO NOTHING，不覆盖管理员改过的权限）；
     用户写入也带 ON CONFLICT，多 worker 同时启动不会重复建号。

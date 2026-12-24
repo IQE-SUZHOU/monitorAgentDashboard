@@ -549,11 +549,11 @@ else
     demo) DATABASE_URL="$URL" "$PY" scripts/seed_demo.py --force || fail "seed_demo 失败" ;;
     auto) DATABASE_URL="$URL" "$PY" scripts/seed_full.py --force || fail "seed_full 失败" ;;
   esac
-  # 账号只在 users 空时补：只创建一个默认管理员 adm / admin123；已有账号就不碰
+  # 账号只在 users 空时补：只创建一个默认管理员 amd / admin123；已有账号就不碰
   UC="$(ask "$URL" "SELECT count(*) FROM users")"; UC="${UC:-0}"
   if [ "$UC" = "0" ]; then
     DATABASE_URL="$URL" "$PY" scripts/seed_users.py || fail "seed_users 失败"
-    say "   默认管理员已建：adm / admin123（users 原本为空；请登录后尽快改密）"
+    say "   默认管理员已建：amd / admin123（users 原本为空；请登录后尽快改密）"
   else
     say "   users 已有 $UC 行 → 不建默认管理员"
   fi

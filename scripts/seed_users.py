@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""初始化默认管理员（仅 users 表为空时创建 adm / admin123；幂等）。
+"""初始化默认管理员（仅 users 表为空时创建 amd / admin123；幂等）。
 
 用法：.venv/bin/python scripts/seed_users.py
 """

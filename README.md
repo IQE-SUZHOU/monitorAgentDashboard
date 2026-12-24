@@ -26,7 +26,7 @@ Currently at internal development stage. **No open-source license is granted**
   generated from real source snapshots and analysis references — **no snapshot,
   no tag**
 - **Users & permissions**: an empty database creates only one default admin
-  (`adm / admin123`); all other accounts are created by the admin on the user
+  (`amd / admin123`); all other accounts are created by the admin on the user
   management page; usernames allow letters and digits only; the admin can add
   users to any group, adjust group permissions, delete accounts and reset
   forgotten passwords; every user (including the admin) can change their own
@@ -83,7 +83,7 @@ bash deploy/start-app.sh
 ```
 
 Open `http://127.0.0.1:8767` (same machine) or `http://server-ip:8767` (other machines).
-**The only default account is the admin `adm / admin123`**; all other accounts are
+**The only default account is the admin `amd / admin123`**; all other accounts are
 created by the admin under User Management. Change the default password right
 after the first login.
 

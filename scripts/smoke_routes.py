@@ -61,7 +61,7 @@ class Client:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--base", default="http://127.0.0.1:8767")
-    ap.add_argument("--user", default="adm")
+    ap.add_argument("--user", default="amd")
     ap.add_argument("--password", default="admin123")
     args = ap.parse_args()
 

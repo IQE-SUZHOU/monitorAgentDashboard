@@ -200,7 +200,7 @@ RBODY
         echo "== ${NS} 部署后状态"
         $SSHCMD $JSD "kubectl -n ${NS} get pods -l app=monitoragent-dashboard -o wide"
         echo "== healthz：$($SSHCMD $JSD "curl -s --noproxy '*' -m 10 ${UI}/healthz || echo 连不上")"
-        echo "UI：${UI}/（默认管理员 adm / admin123，首次登录后请尽快修改密码）"
+        echo "UI：${UI}/（默认管理员 amd / admin123，首次登录后请尽快修改密码）"
         '''
       }
     }

@@ -38,7 +38,7 @@
 ├── scripts/
 │   ├── seed_full.py            全规模演示数据（相对“今天”生成）
 │   ├── seed_demo.py            紧凑演示数据（单实例形态，验证各项展示）
-│   ├── seed_users.py           空库创建唯一默认管理员 adm / admin123（幂等）
+│   ├── seed_users.py           空库创建唯一默认管理员 amd / admin123（幂等）
 │   ├── check_storage.py        访问层自检（18 项，自带临时数据清理）
 │   └── smoke_routes.py         全路由冒烟（129 项，需服务在跑，自带清理）
 ├── src/
@@ -103,7 +103,7 @@ bash deploy/start-app.sh
 ```
 
 - 浏览器打开 `http://127.0.0.1:8767`（本机）或 `http://服务器IP:8767`（其他机器，见 §10）。
-- **默认账号只有唯一管理员 `adm / admin123`**（用户组「管理员」，权限 `review` + `manage_users`）。
+- **默认账号只有唯一管理员 `amd / admin123`**（用户组「管理员」，权限 `review` + `manage_users`）。
   空库首次启动（或跑 `scripts/seed_users.py`）时自动创建；首次登录后请立即在用户菜单
   「修改密码」改掉。其余用户由管理员在 `/admin/users` 添加，用户名只允许英文和数字。
 - 停服务：`bash deploy/stop-app.sh`（按端口找到进程并校验命令，默认 8767；换端口就带同一 `APP_PORT`）。
@@ -291,7 +291,7 @@ bash deploy/stop-app.sh                               # 停止 8767 上的服务
 矩阵 `/run/{id}/matrix`、异常汇总 `/run/{id}/issues`、
 用例详情 `/run/{id}/case/{suite}/{case}/{asic}`、修改密码 `/account/password`、用户管理 `/admin/users`。
 
-默认管理员：空库首次启动时 `auth.ensure_default_admin()` 只创建 `adm / admin123`（管理员组），
+默认管理员：空库首次启动时 `auth.ensure_default_admin()` 只创建 `amd / admin123`（管理员组），
 启动日志会打印一次性警告提示改密；`users` 表已有任意用户时不做任何改动。
 
 ---
@@ -337,7 +337,7 @@ bash deploy/stop-app.sh                               # 停止 8767 上的服务
 | `deploy/jenkins/monitorAgentDashboard_build-image.jenkinsfile` | Jenkins 构建任务（监控 main 自动构建并交接部署） | 凭据从 controller 的 `jsd_key` 与 jsd `~/.github_tokens` 取 |
 | `deploy/jenkins/monitorAgentDashboard_deploy-image.jenkinsfile` | Jenkins 部署任务 | 参数 `MODE` / `IMAGE_TAG` / `CONFIRM` / `SETUP` / `BRANCH` / `GIT_URL` / `LOCAL_REPO` / `NOTE`；守 `CONFIRM=yes` |
 | `scripts/seed_full.py` / `seed_demo.py` | 演示数据（`--force` 重灌） | 保留对象按数据集分前缀；非默认演示库必须同时指定 `DEMO_BLOB_DIR` |
-| `scripts/seed_users.py` | 空库补建默认管理员 `adm / admin123` | 已有用户则不改动 |
+| `scripts/seed_users.py` | 空库补建默认管理员 `amd / admin123` | 已有用户则不改动 |
 | `scripts/check_storage.py` / `smoke_routes.py` | 改动后回归（18 项 / 129 项） | 自带临时数据清理，smoke 需服务在跑 |
 
 裸服务器可用 systemd 托管应用（示例路径按实际部署位置替换）：
@@ -444,7 +444,7 @@ WantedBy=multi-user.target
 | --- | --- |
 | 启动脚本报端口被占用 | `ss -ltnp 'sport = :8767'` 查看占用；换 `APP_PORT` 或先 `bash deploy/stop-app.sh` |
 | 本机能开、其他机器打不开 | 监听地址是 `127.0.0.1`（应 `APP_HOST=0.0.0.0`）；或用了本地 IP 访问；或防火墙/安全组未放行端口；或 k8s NodePort 未放行 |
-| 忘记密码 | 普通用户/访客由管理员在 `/admin/users` 重置密码（会吊销其会话）；管理员自己忘记可让另一名管理员重置，或用 `scripts/seed_users.py` 不生效时人工在库中更新口令哈希（已有用户不会自动重建 `adm`） |
+| 忘记密码 | 普通用户/访客由管理员在 `/admin/users` 重置密码（会吊销其会话）；管理员自己忘记可让另一名管理员重置，或用 `scripts/seed_users.py` 不生效时人工在库中更新口令哈希（已有用户不会自动重建 `amd`） |
 | 新建用户报用户名非法 | 用户名只允许英文字母和数字；中文、空格、下划线、连字符都会被拒 |
 | 非管理员看不到用户管理 | 正常设计：只有带 `manage_users` 权限的用户组显示入口，直接访问返回 403 |
 | 改密后其他设备掉线 | 正常设计：本人改密保留当前会话、吊销该账号其他会话；管理员重置密码吊销全部会话 |
