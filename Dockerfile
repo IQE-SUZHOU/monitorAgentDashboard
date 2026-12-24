@@ -23,4 +23,5 @@ RUN useradd -u 10001 -m appuser
 USER 10001
 
 EXPOSE 8767
-CMD ["uvicorn", "src.app.main:app", "--host", "0.0.0.0", "--port", "8767"]
+# 访问日志由应用中间件统一输出（monitoragent.access），关闭 uvicorn 自带 access log 避免重复
+CMD ["uvicorn", "src.app.main:app", "--host", "0.0.0.0", "--port", "8767", "--no-access-log"]

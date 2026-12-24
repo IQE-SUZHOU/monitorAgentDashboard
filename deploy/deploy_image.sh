@@ -222,6 +222,6 @@ if [ "$OK" != "1" ]; then
 fi
 TB=$(pg_app -tAc "SELECT count(*) FROM information_schema.tables WHERE table_schema='public'" 2>/dev/null || echo "?")
 echo "   /healthz ok；public 表/视图数 $TB（应 ≥ 15）"
-echo "   UI: $UI/（演示账号见仓库 README：amd/admin123 等）"
+echo "   UI: $UI/（默认管理员 adm / admin123，首次登录后请尽快修改密码）"
 echo "##IMAGE=$IMAGE"
 echo "##DEPLOYED=1"
