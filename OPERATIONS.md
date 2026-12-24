@@ -1,7 +1,8 @@
 # monitorAgentDashboard 部署与运维操作文档
 
-本文档说明工程目录结构及各文件作用、三种部署方式（本地开发 / 服务器单机 / k8s 镜像）、
-环境变量、自检与常见排障。功能说明见 `README.md` / `README.zh-CN.md`；
+本文档说明工程目录结构及各文件作用、部署方式（本地开发 / 服务器单机 / k8s 镜像）、
+数据库部署、自动化部署脚本、对外访问端口与 IP、运行日志管理、环境变量、自检与常见排障。
+详细功能与操作说明见 `USAGE.md`（简介见 `README.md` / `README.zh-CN.md`）；
 架构、数据库口径与决定记录（D1–D14）独立于仓库维护（不随仓库分发）。
 
 ---
@@ -14,14 +15,17 @@
 │                               非 root uid 10001；监听 8767）
 ├── .dockerignore / .gitignore  镜像排除项 / 版本库排除项（secrets、var/、.venv 等）
 ├── requirements.txt            Python 依赖
-├── README.md / README.zh-CN.md 功能、快速开始、配置与自检
+├── README.md / README.zh-CN.md 功能、部署说明、配置与自检
 ├── OPERATIONS.md               本文件：部署与运维操作文档
+├── USAGE.md                    功能与使用说明（账号权限、页面操作、数据口径、日志、接口）
 ├── deploy/
 │   ├── start-db.sh             本地开发：docker 起 monitoragent-postgres
 │   │                           （空数据卷首次启动才自动执行 init SQL）
 │   ├── stop-db.sh              停容器；--purge 删除容器与数据卷
 │   ├── deploy_db.sh            服务器侧数据库部署脚本（实例 / 结构 / 数据三层，
 │   │                           MODE=auto（默认）/ local-docker / remote-sql / status / dry-run）
+│   ├── start-app.sh            启动 Web 服务（默认 0.0.0.0:8767，日志 var/log/app.log，端口占用即报错）
+│   ├── stop-app.sh             按 APP_PORT 找监听进程并校验命令后停止（默认 8767）
 │   ├── init-schema.sql         上游 schema：12 表 + 索引 + 视图 + 触发器（幂等）
 │   ├── init-extra.sql          我方额外表：users / user_groups / sessions（幂等）
 │   ├── migrate-20261222-kernel-fields.sql  D11 kernel 三字段增量迁移
@@ -34,16 +38,17 @@
 ├── scripts/
 │   ├── seed_full.py            全规模演示数据（相对“今天”生成）
 │   ├── seed_demo.py            紧凑演示数据（单实例形态，验证各项展示）
-│   ├── seed_users.py           演示账号（幂等）
+│   ├── seed_users.py           空库创建唯一默认管理员 adm / admin123（幂等）
 │   ├── check_storage.py        访问层自检（18 项，自带临时数据清理）
-│   └── smoke_routes.py         全路由冒烟（78 项，需服务在跑，自带清理）
+│   └── smoke_routes.py         全路由冒烟（129 项，需服务在跑，自带清理）
 ├── src/
 │   ├── access/                 访问层接缝（D12）：interface + direct（SQLAlchemy 直连）
 │   │                           + api（上游 StorageAPI）+ config（环境变量）
 │   ├── app/                    FastAPI 应用：main（路由）、reads（页面载荷装配）、
-│   │                           aggregation（聚合口径与按天缓存）、auth、i18n
+│   │                           aggregation（聚合口径与按天缓存）、auth（账号/会话/权限）、
+│   │                           i18n、logging_conf（运行日志配置）
 │   ├── static/                 CSS（css/base.css）/ JS（js/app.js）
-│   └── templates/              Jinja2 模板（页面 + 宏/页头/Job 卡片段）
+│   └── templates/              Jinja2 模板（页面 + 宏/页头/Job 卡片段 + 修改密码页）
 ├── tests/README.md             自检与测试说明（单元测试预留）
 └── var/demo-blobs/             演示保留对象（console / artifact 正文；由 seed 生成，
                                 不入库，可用 DEMO_BLOB_DIR 改址）
@@ -55,7 +60,8 @@
 | --- | --- |
 | 起数据库实例 | `deploy/start-db.sh`（本地开发）/ `deploy/deploy_db.sh`（服务器单机，docker 或已有实例）/ `deploy/deploy_image.sh SETUP=1`（k8s 共享库上建 role/库） |
 | 建表 / 视图 / 迁移 | `deploy/init-schema.sql`、`deploy/init-extra.sql`、`deploy/migrate-*.sql`（全部幂等） |
-| 灌演示数据 | `scripts/seed_full.py` / `scripts/seed_demo.py` / `scripts/seed_users.py`（只有演示环境该跑） |
+| 灌演示数据 | `scripts/seed_full.py` / `scripts/seed_demo.py`（只有演示环境该跑）；`scripts/seed_users.py` 只补默认管理员 |
+| 起停应用 | `deploy/start-app.sh` / `deploy/stop-app.sh`（本地或服务器裸机）；k8s 由 Deployment 管理 |
 
 ---
 
@@ -88,19 +94,21 @@
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 
-# 3. （可选）灌演示数据与演示账号
+# 3. （可选）灌演示数据（默认管理员随应用启动自动创建）
 .venv/bin/python scripts/seed_full.py --force   # 或 scripts/seed_demo.py --force
 .venv/bin/python scripts/seed_users.py
 
-# 4. 启动服务（端口 8767）
-.venv/bin/uvicorn src.app.main:app --host 127.0.0.1 --port 8767
+# 4. 启动服务（默认 0.0.0.0:8767，日志写 var/log/app.log；只给本机用就加 APP_HOST=127.0.0.1）
+bash deploy/start-app.sh
 ```
 
-- 浏览器打开 <http://127.0.0.1:8767>；演示账号：`amd / admin123`（管理员，`review` + `manage_users`）、
-  `张三 / test123`、`李四 / test123`（`review`）。
+- 浏览器打开 `http://127.0.0.1:8767`（本机）或 `http://服务器IP:8767`（其他机器，见 §10）。
+- **默认账号只有唯一管理员 `adm / admin123`**（用户组「管理员」，权限 `review` + `manage_users`）。
+  空库首次启动（或跑 `scripts/seed_users.py`）时自动创建；首次登录后请立即在用户菜单
+  「修改密码」改掉。其余用户由管理员在 `/admin/users` 添加，用户名只允许英文和数字。
+- 停服务：`bash deploy/stop-app.sh`（按端口找到进程并校验命令，默认 8767；换端口就带同一 `APP_PORT`）。
+  别用 `pkill -f uvicorn`（会把执行它的 shell 一起杀掉）。
 - 停库：`./deploy/stop-db.sh`（数据保留）；彻底清理：`./deploy/stop-db.sh --purge`。
-- 停服务：别用 `pkill -f uvicorn`（会把执行它的 shell 一起杀掉），按端口取 pid：
-  `ss -tlnp | grep ':8767' | grep -oP 'pid=\K[0-9]+' | xargs -r kill`。
 - 注意：`start-db.sh` 的自动建表只在**空数据卷首次启动**时执行（`docker-entrypoint-initdb.d`）；
   数据卷已存在时改了 schema 不会自动补，需用 §4 的 `deploy_db.sh` 或手工执行 SQL。
 
@@ -251,22 +259,40 @@ k8s 清单里也没有保留对象卷与 `DEMO_BLOB_DIR` → 那种部署下演�
 
 ```bash
 # 本机 / 服务器裸机（venv 已装 requirements.txt）
-.venv/bin/uvicorn src.app.main:app --host 127.0.0.1 --port 8767
+bash deploy/start-app.sh                              # 默认 0.0.0.0:8767，日志 var/log/app.log
+APP_HOST=127.0.0.1 bash deploy/start-app.sh           # 只监听本机
+APP_PORT=9000 APP_HOST=0.0.0.0 bash deploy/start-app.sh   # 换端口（停时带同一 APP_PORT）
+bash deploy/stop-app.sh                               # 停止 8767 上的服务
 ```
 
-容器化运行：镜像内工作目录 `/app`，入口 `uvicorn src.app.main:app --host 0.0.0.0 --port 8767`，
-非 root uid 10001；`DATABASE_URL` 等用 `-e` 注入（k8s 清单即如此，见 `deploy/k8s/20-dashboard.yaml`）。
+`deploy/start-app.sh` 校验端口合法且未被占用（被占用直接失败，不会自动换端口）、
+检查 `.venv/bin/uvicorn` 存在，然后以 `--no-access-log` 前台启动（访问日志由应用中间件统一输出）。
+后台常驻可用 `nohup bash deploy/start-app.sh > /tmp/mad-server.log 2>&1 &` 或 systemd。
+
+容器化运行：镜像内工作目录 `/app`，入口
+`uvicorn src.app.main:app --host 0.0.0.0 --port 8767 --no-access-log`，非 root uid 10001；
+`DATABASE_URL` 等用 `-e` 注入（k8s 清单即如此，见 `deploy/k8s/20-dashboard.yaml`）。
 
 | 环境变量 | 默认 | 说明 |
 | --- | --- | --- |
-| `STORAGE_BACKEND` | `direct` | `direct` = SQLAlchemy 直连；`api` = 上游 StorageAPI |
+| `STORAGE_BACKEND` | `direct` | `direct` = SQLAlchemy 直连；`api` = 上游 StorageAPI（未验证，见 §11） |
 | `DATABASE_URL` | `postgresql://monitoragent:monitoragent@127.0.0.1:5432/monitoragent` | 应用连接串；本地开发默认值；连已有库/共享库时覆盖它 |
 | `TRIGGER_JOB_NAMES` | 空 | Trigger job 名清单（逗号分隔）；`trigger_run_id` 字段可用时优先用它识别 |
 | `DEMO_BLOB_DIR` | `var/demo-blobs` | 演示保留对象目录（console / artifact 正文）；seed 与读取层共用同一锚点，目录不入库 |
+| `APP_HOST` | `0.0.0.0` | `start-app.sh` 监听地址；对外暴露用默认值，只给本机用设 `127.0.0.1` |
+| `APP_PORT` | `8767` | `start-app.sh` 监听端口；被占用直接报错退出 |
+| `LOG_LEVEL` | `INFO` | `DEBUG / INFO / WARNING / ERROR / CRITICAL`；非法值启动即报错 |
+| `LOG_DIR` | 空（仅控制台） | 写轮转日志文件的目录（相对仓库根或绝对路径）；`start-app.sh` 默认 `var/log`；容器/k8s 不设 |
+| `LOG_MAX_BYTES` | `10485760` | 单个日志文件大小上限（字节），须为正整数 |
+| `LOG_BACKUP_COUNT` | `5` | 轮转历史日志保留数量，须为正整数 |
 
-健康检查：`GET /healthz` 返回 `{"ok":true,"backend":…}`。常用页面路由见 `README.md`
-（概览 `/`、批次 `/run/{id}`、矩阵 `/run/{id}/matrix`、异常汇总 `/run/{id}/issues`、
-用例详情 `/run/{id}/case/{suite}/{case}/{asic}`、用户管理 `/admin/users`、`/login`）。
+健康检查：`GET /healthz` 返回 `{"ok":true,"backend":"DirectBackend"}`（不写访问日志）。
+常用页面路由（详见 `USAGE.md`）：登录 `/login`、概览 `/`、批次 `/run/{id}`、
+矩阵 `/run/{id}/matrix`、异常汇总 `/run/{id}/issues`、
+用例详情 `/run/{id}/case/{suite}/{case}/{asic}`、修改密码 `/account/password`、用户管理 `/admin/users`。
+
+默认管理员：空库首次启动时 `auth.ensure_default_admin()` 只创建 `adm / admin123`（管理员组），
+启动日志会打印一次性警告提示改密；`users` 表已有任意用户时不做任何改动。
 
 ---
 
@@ -276,12 +302,17 @@ k8s 清单里也没有保留对象卷与 `DEMO_BLOB_DIR` → 那种部署下演�
 # 演示数据（相对“今天”重灌；会清掉手工审查与保留对象）
 .venv/bin/python scripts/seed_full.py --force   # 全规模
 .venv/bin/python scripts/seed_demo.py --force   # 紧凑演示（会清掉 seed_full 的数据）
-.venv/bin/python scripts/seed_users.py          # 演示账号（幂等）
+.venv/bin/python scripts/seed_users.py          # 空库时补建默认管理员（幂等）
 
 # 改动后必跑
 .venv/bin/python scripts/check_storage.py       # 18 项 StorageAPI 口径检查（访问层）
-.venv/bin/python scripts/smoke_routes.py        # 78 项全路由冒烟（需服务在跑 8767）
+.venv/bin/python scripts/smoke_routes.py        # 129 项全路由冒烟（需服务在跑 8767）
 ```
+
+`smoke_routes.py` 覆盖：未登录跳转/401、登录与全部页面路由、JSON 接口、中英渲染、
+前端契约、审查闭环（单条/整格/回退并清理）、用户管理与密码闭环（建号、非法用户名、
+非管理员菜单与 403、本人改密吊销其他会话、管理员重置密码、组调整、自锁保护、删号与清理）。
+写库记录收尾全部自动清理。
 
 - 两套演示数据的保留对象分前缀存放：`seed_full` 写 `builds/<job>/<number>/…`，
   `seed_demo` 写 `demo-compact/builds/<job>/<number>/…`；`--force` 只清自己那份前缀。
@@ -292,17 +323,143 @@ k8s 清单里也没有保留对象卷与 `DEMO_BLOB_DIR` → 那种部署下演�
 
 ---
 
-## 8. 常见问题排查
+## 8. 自动化部署脚本速查
+
+| 脚本/任务 | 作用 | 关键参数与闸门 |
+| --- | --- | --- |
+| `deploy/start-db.sh` | 本地开发：启动 PostgreSQL 16 容器（空卷首次自动建表） | 容器名 `monitoragent-postgres`，端口 5432 |
+| `deploy/stop-db.sh` | 停数据库容器；`--purge` 删容器与数据卷 | 默认只停，保留数据 |
+| `deploy/deploy_db.sh` | 服务器侧数据库部署（实例 / 结构 / 数据三层自动判定） | `MODE=auto`（默认）/`local-docker`/`remote-sql`/`status`/`dry-run`；写库必须 `CONFIRM=yes` + `MONITORAGENT_DB_PASSWORD`；有数据不灌 mock、有数据默认不迁移 |
+| `deploy/start-app.sh` | 启动应用（默认 `0.0.0.0:8767`、日志 `var/log/app.log`） | `APP_HOST` / `APP_PORT` / `LOG_DIR` / `LOG_LEVEL`；端口占用直接失败 |
+| `deploy/stop-app.sh` | 按端口停止应用并校验进程命令 | `APP_PORT`（默认 8767） |
+| `deploy/build_image.sh` | 构建应用镜像并推 Harbor，不碰集群 | `PUSH=0` 只构建不推；产出 `##IMAGE/TAG/DIGEST/GIT_SHA/PUSHED` 行与 `deploy/.last_build` |
+| `deploy/deploy_image.sh` | 把 Harbor 镜像部署到 k8s，盯 Pod Ready 并验收 `/healthz` | `MODE=status/dry-run/deploy`；`deploy` 必须 `CONFIRM=yes` 且带 `IMAGE_TAG`；`SETUP=1` 默认幂等建库表写 Secret，回滚用 `SETUP=0` + 旧 tag |
+| `deploy/jenkins/monitorAgentDashboard_build-image.jenkinsfile` | Jenkins 构建任务（监控 main 自动构建并交接部署） | 凭据从 controller 的 `jsd_key` 与 jsd `~/.github_tokens` 取 |
+| `deploy/jenkins/monitorAgentDashboard_deploy-image.jenkinsfile` | Jenkins 部署任务 | 参数 `MODE` / `IMAGE_TAG` / `CONFIRM` / `SETUP` / `BRANCH` / `GIT_URL` / `LOCAL_REPO` / `NOTE`；守 `CONFIRM=yes` |
+| `scripts/seed_full.py` / `seed_demo.py` | 演示数据（`--force` 重灌） | 保留对象按数据集分前缀；非默认演示库必须同时指定 `DEMO_BLOB_DIR` |
+| `scripts/seed_users.py` | 空库补建默认管理员 `adm / admin123` | 已有用户则不改动 |
+| `scripts/check_storage.py` / `smoke_routes.py` | 改动后回归（18 项 / 129 项） | 自带临时数据清理，smoke 需服务在跑 |
+
+裸服务器可用 systemd 托管应用（示例路径按实际部署位置替换）：
+
+```ini
+[Unit]
+Description=monitorAgentDashboard
+After=network.target
+
+[Service]
+WorkingDirectory=/home/amd/monitorAgentDashboard
+Environment=APP_HOST=0.0.0.0
+Environment=APP_PORT=8767
+Environment=LOG_DIR=var/log
+ExecStart=/home/amd/monitorAgentDashboard/deploy/start-app.sh
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+```
+
+---
+
+## 9. 对外访问：端口、IP 与防火墙
+
+- **端口怎么确定**：应用默认监听 `0.0.0.0:8767`（`deploy/start-app.sh` 默认值）或自定义
+  `APP_PORT`。`start-app.sh` 启动前用 `ss -ltn "sport = :$APP_PORT"` 检查端口占用，
+  被占用直接报错退出，不会自动换端口；查看占用：`ss -ltnp 'sport = :8767'`。
+  容器内固定监听 8767；k8s Service 用 NodePort 对外暴露。
+- **IP 不能用本地 IP**：`127.0.0.1` 只代表本机回环，其他机器访问必须使用服务器对外可达的 IP
+  （内网网卡 IP 或公网 IP，可用 `hostname -I` / `ip addr` 查询），且应用监听地址必须是
+  `0.0.0.0` 或该网卡 IP（不能只监听 `127.0.0.1`）。访问地址形如 `http://服务器IP:8767`。
+- **开放防火墙 / 安全组**：
+  - ufw：`sudo ufw allow 8767/tcp`
+  - firewalld：`sudo firewall-cmd --add-port=8767/tcp --permanent && sudo firewall-cmd --reload`
+  - 云服务器还需在安全组入方向放行对应 TCP 端口。
+- **k8s（NodePort）**：`deploy_image.sh` / Jenkins 部署任务默认 `NODE_PORT=30105`，
+  必须在 Kubernetes NodePort 范围 30000–32767 内；Service 类型 NodePort，通过任意节点 IP
+  访问 `http://节点IP:30105`（清单由 `deploy_image.sh` 渲染 `__NODE_PORT__`）。
+  可自定义 `NODE_PORT`（部署任务里修改环境变量后渲染清单），集群侧需已放行该端口。
+- **数据库不要对外暴露**：本地 docker 默认 `MONITORAGENT_DB_BIND=127.0.0.1`，仅本机可连；
+  只有应用与数据库不在同一台机器时才需要让应用机器访问数据库端口，并配合 PostgreSQL
+  `pg_hba.conf` 与防火墙限制来源 IP；不要把 5432 直接开放给公网。
+- **登录态 cookie**：`ma_sid` 为 HttpOnly + SameSite=Lax，按主机名/IP 生效；换用不同 IP 或
+  域名访问需重新登录属正常现象。对外提供服务建议前置反向代理 / HTTPS 网关。
+
+---
+
+## 10. 运行日志管理
+
+- **配置入口**：`src/app/logging_conf.py` 的 `configure_logging()` 在应用导入时执行一次。
+  - `LOG_LEVEL`：默认 `INFO`，支持 `DEBUG / INFO / WARNING / ERROR / CRITICAL`，非法值启动直接失败。
+  - 控制台：始终输出到 stdout，格式 `时间 级别 logger 消息`。
+  - 文件：设置 `LOG_DIR` 时写 `LOG_DIR/app.log`（相对路径基于仓库根解析），使用
+    `RotatingFileHandler` 按大小轮转：`LOG_MAX_BYTES` 默认 10 MiB，`LOG_BACKUP_COUNT`
+    默认保留 5 个历史文件（`app.log.1` …）；两者非正整数启动直接失败；目录不可写启动直接失败。
+  - `deploy/start-app.sh` 默认 `LOG_DIR=var/log`（已 gitignore）；容器/k8s 默认不设 `LOG_DIR`，
+    只写 stdout 交给平台日志收集。
+- **访问日志**：应用中间件 `monitoragent.access` 记录 `方法 路径 状态码 耗时 客户端地址`，
+  跳过 `/static/` 与 `/healthz`；状态码 >=500 记为 ERROR；不记录请求体、密码与 cookie。
+  uvicorn 自带 access logger 已禁用（`--no-access-log` + `logging.getLogger("uvicorn.access").disabled`），
+  避免重复行。
+- **查看方式**：
+  - 本机/服务器：`tail -f var/log/app.log`，或查看 `journalctl -u monitorAgentDashboard -f`（systemd）；
+  - k8s：`kubectl -n monitor-agent logs deploy/monitoragent-dashboard -f`；
+  - 容器：`docker logs -f monitoragent-postgres` 或应用容器对应命令。
+- **启动日志锚点**：启动时输出 `服务启动完成：backend=... log_file=...`；空库首次创建默认管理员
+  会输出一次性警告（含默认用户名与密码，登录后请立刻修改）。
+
+---
+
+## 11. 数据库直连与接口访问
+
+### 11.1 直连（默认，已做好）
+
+- 配置 `STORAGE_BACKEND=direct`（默认）与 `DATABASE_URL` 即可，使用 SQLAlchemy 2 + psycopg3
+  直连 PostgreSQL。示例：
+  `DATABASE_URL=postgresql://monitoragent:monitoragent@127.0.0.1:5432/monitoragent`；
+  显式驱动写法 `postgresql+psycopg://...` 也支持（依赖已列在 `requirements.txt`）。
+- 本地 Docker 默认连接串：主机 `127.0.0.1`、端口 `5432`、库 `monitoragent`、角色 `monitoragent`。
+- 连已构建好的远程/共享库：把 `DATABASE_URL` 的主机、端口、口令、库名换成实际值，
+  确认应用主机到数据库端口网络可达且 `pg_hba.conf` 允许该来源；应用用户需要业务表读写权限
+  （`users / user_groups / sessions` 与上游业务表均走同一连接串）。
+- 用户、用户组、会话（`src/app/auth.py`）始终经 `DATABASE_URL` 直连数据库，
+  与 `STORAGE_BACKEND` 取值无关。
+- 生效结果视图、人工审查追加、整格审查批量写入（单事务）均已通过直连实现；
+  并发相关保护见 `USAGE.md` 与项目架构文档 §13。
+
+### 11.2 接口访问（代码已预留，未验证）
+
+- `STORAGE_BACKEND=api` 选择 `ApiBackend`（`src/access/api_impl.py`），它导入上游
+  `src.storage` 包（StorageAPI / session_scope / models）。当前仓库不含该上游包，
+  启用时会抛 `StorageError` 并提示缺少上游 StorageAPI。
+- 已知缺口：上游 StorageAPI 没有日志正文取回方法；`ApiBackend.append_reviews` 走基类默认循环
+  逐条追加（非单事务原子）；接口访问路径尚未与上游联调验证。
+- 启用接口访问前：先在运行环境准备上游 `src.storage` 包，设置 `STORAGE_BACKEND=api`，
+  并用 `scripts/check_storage.py` 与页面回归联合验证；用户与会话仍需可直连 `DATABASE_URL`。
+
+---
+
+## 12. 常见问题排查
 
 | 现象 | 原因与处理 |
 | --- | --- |
+| 启动脚本报端口被占用 | `ss -ltnp 'sport = :8767'` 查看占用；换 `APP_PORT` 或先 `bash deploy/stop-app.sh` |
+| 本机能开、其他机器打不开 | 监听地址是 `127.0.0.1`（应 `APP_HOST=0.0.0.0`）；或用了本地 IP 访问；或防火墙/安全组未放行端口；或 k8s NodePort 未放行 |
+| 忘记密码 | 普通用户/访客由管理员在 `/admin/users` 重置密码（会吊销其会话）；管理员自己忘记可让另一名管理员重置，或用 `scripts/seed_users.py` 不生效时人工在库中更新口令哈希（已有用户不会自动重建 `adm`） |
+| 新建用户报用户名非法 | 用户名只允许英文字母和数字；中文、空格、下划线、连字符都会被拒 |
+| 非管理员看不到用户管理 | 正常设计：只有带 `manage_users` 权限的用户组显示入口，直接访问返回 403 |
+| 改密后其他设备掉线 | 正常设计：本人改密保留当前会话、吊销该账号其他会话；管理员重置密码吊销全部会话 |
+| 访问 `/api/...` 返回 401/403 | 401 未登录或会话过期；403 缺少对应权限（`review` / `manage_users`） |
+| 日志文件不生成 | 检查 `LOG_DIR` 是否设置与目录可写；容器/k8s 默认只写 stdout；启动失败时看控制台报错（`LOG_LEVEL` / `LOG_MAX_BYTES` / `LOG_BACKUP_COUNT` 非法会直接退出） |
+| 日志重复两行访问记录 | 确认启动带 `--no-access-log` 且应用加载了 `logging_conf`；不要手工再挂 uvicorn.access handler |
+| 改密后旧页面提示接口 401 | 其他会话已被吊销，重新登录即可 |
 | `local-docker` 报宿主机 `127.0.0.1:5432` 已被占用 | 已有一套 PostgreSQL（旧的容器或宿主机/共享实例）→ 用 `MODE=auto`/`remote-sql` 并设置 `MONITORAGENT_DB_HOST/PORT/ROLE/DB/PASSWORD` 指向它，或换 `MONITORAGENT_DB_PORT` |
 | `role ... 连不上 ...` | role 已存在时脚本不改口令：核对 `MONITORAGENT_DB_PASSWORD` / 主机端口库名；必要时人工 `ALTER ROLE` |
 | 建表时报 `column "kernel_branch" does not exist` | 旧版表缺 D11 列，`init-schema.sql` 的索引引用它 → 脚本 auto 已按“先迁移补列再建表”处理；手工执行时也须同顺序 |
 | `source_kind CHECK 仍不含 console` | 已有表约束不会被 `CREATE TABLE IF NOT EXISTS` 修补 → `MONITORAGENT_DB_REPAIR_CHECK=yes` 放宽约束（不改行） |
 | 有数据时迁移被拒（退出码 1） | migrate 会 DROP 旧列并重建视图 → 确认无妨后加 `MONITORAGENT_DB_ALLOW_DATA=yes` |
 | 容器在但想改端口/配置 | `RECREATE_CONTAINER=yes` 删容器并用同一数据卷重建（数据不丢） |
+| 设置 `STORAGE_BACKEND=api` 报 `StorageError` | 当前运行环境缺上游 `src.storage` 包；默认请用 `direct`，接口访问需先提供上游包并验证 |
 | Job 日志接口 404 | 该 build 没有 `console` 快照属正常降级；镜像/k8s 环境还没挂保留对象卷（见 §5 已知限制） |
 | 两套演示数据互相覆盖异常 | 保留对象被另一套 seed 覆盖：确认灌数时 `DATABASE_URL` 与 `DEMO_BLOB_DIR` 成对设置 |
-| 停服务把当前 shell 也杀了 | 别用 `pkill -f uvicorn`，按 §3 的端口 pid 方式停 |
+| 停服务把当前 shell 也杀了 | 别用 `pkill -f uvicorn`，用 `bash deploy/stop-app.sh` |
 | 改了 CSS/JS 浏览器仍是旧样式 | 静态资源版本号取 css/js 最新 mtime → 重启服务，必要时强制刷新 |
